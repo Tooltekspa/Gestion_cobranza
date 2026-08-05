@@ -2442,11 +2442,66 @@ function showToast(msg,type=""){
 let DBTel = [], sugTel = [], CATel = null, factSelTel = [];
 let registrosRemotos = [];
 let _esTel = false;
+let _rolActual = '', _esMixto = false;
+
+/* ══════════════════════════════════════════════
+   USUARIOS MIXTOS
+   El módulo telefónico usa la MISMA base de datos
+   que se carga en Cobranza Presencial (action=clientes).
+══════════════════════════════════════════════ */
+
+/* Base efectiva para buscar clientes en el módulo telefónico:
+   · rol telefonica → su cartera telefónica (DBTel)
+   · rol mixto      → base presencial (DB), fusionada con DBTel si existiera
+                      (ante RUT duplicado prevalece la base presencial)      */
+function baseTel(){
+  if(!_esMixto) return DBTel;
+  if(!DBTel.length) return DB;
+  const map = new Map();
+  const key = c => normRutCruce(c.rut) || String(c.nombre||'').toLowerCase().trim();
+  (DBTel||[]).forEach(c=>{ const k=key(c); if(k) map.set(k,c); });
+  (DB||[]).forEach(c=>{ const k=key(c); if(k) map.set(k,c); });
+  return Array.from(map.values());
+}
+
+/* Refresca banner, contador y visibilidad del buscador del panel Llamadas
+   según la base efectiva (se llama al entrar a la pestaña).               */
+function refrescarPanelTel(){
+  const base = baseTel();
+  const n  = base.length;
+  const nd = base.filter(c=>(c.documentos||[]).length).length;
+  const set = (id, txt)=>{ const el=document.getElementById(id); if(el) el.textContent=txt; };
+  const card = document.getElementById('telSearchCard');
+  const nodb = document.getElementById('telNoDB');
+  const dot  = document.getElementById('telDot');
+
+  if(_esMixto){
+    const b1=document.getElementById('btnTelLoad'); if(b1) b1.textContent='☁️ Cargar base';
+    const b2=document.querySelector('#telNoDB .btn-load2'); if(b2) b2.textContent='☁️ Cargar base';
+  }
+  if(n){
+    set('telBannerTxt', `✅ ${n} cliente${n===1?'':'s'}${_esMixto?' (base presencial)':''}`);
+    set('telBannerSub', `${nd} con deuda${_esMixto?' · misma base de Cobranza Presencial':''}`);
+    set('telDbTxt',     `${n} clientes · ${nd} con documentos`);
+    if(dot)  dot.className='dot ok';
+    if(card) card.style.display='block';
+    if(nodb) nodb.style.display='none';
+  }else if(_esMixto){
+    set('telBannerTxt', 'Cargar base de clientes');
+    set('telBannerSub', 'Se usa la misma base de Cobranza Presencial');
+    set('telDbTxt',     'Sin base cargada');
+    if(dot)  dot.className='dot err';
+    if(card) card.style.display='none';
+    if(nodb) nodb.style.display='';
+  }
+}
 
 /* ── Mostrar app: pestañas según ROL ── */
 function mostrarApp(nombre, rol) {
   rol = String(rol||'').toLowerCase();
   if (rol === 'cobrador') rol = 'presencial';
+  _rolActual = rol;
+  _esMixto   = (rol === 'mixto');
   cargarAlertasProtestos();
   document.getElementById('loginScreen').style.display = 'none';
   document.getElementById('userBadge').style.display = 'flex';
@@ -2461,6 +2516,9 @@ function mostrarApp(nombre, rol) {
   if (tabAdmin) tabAdmin.style.display = _esAdmin ? 'block' : 'none';
   const tabLlam = document.getElementById('tabLlamadas');
   if (tabLlam) tabLlam.style.display = puedeTel ? 'block' : 'none';
+  // Mixto: si no hay base en memoria, recuperar la caché offline de la base presencial
+  if (_esMixto && !DB.length) { try { cargarDesdeCache(); } catch(e){} }
+  refrescarPanelTel();
   // Pestaña inicial según permisos
   if (puedePres) showTab('nueva');
   else if (puedeTel) showTab('llamadas');
@@ -2548,6 +2606,7 @@ function showTab(t){
   if(t==="dashboard"){ cargarDashboard(); }
   if(t==="admin"){ cargarUsuarios(); cargarSesiones(); }
   if(t==="llamadas"){
+    refrescarPanelTel();
     const f=document.getElementById('telFecha'); if(f&&!f.value) f.value=new Date().toISOString().split('T')[0];
     const h=document.getElementById('telHora'); if(h&&!h.value) h.value=new Date().toTimeString().slice(0,5);
   }
@@ -2667,6 +2726,13 @@ async function syncManual() {
    CARTERA TELEFÓNICA
 ════════════════════════════════════════ */
 async function cargarTelefonica(){
+  // Mixto: la cartera telefónica ES la base presencial → se carga desde action=clientes
+  if(_esMixto){
+    if(!navigator.onLine){ cargarDesdeCache(); refrescarPanelTel(); return; }
+    await cargarDesdeSheets();
+    refrescarPanelTel();
+    return;
+  }
   if(!navigator.onLine){ showToast('📵 Sin conexión','err'); cargarTelCache(); return; }
   const btn=document.getElementById('btnTelLoad');
   btn.textContent='⏳ Cargando...'; btn.disabled=true;
@@ -2711,7 +2777,7 @@ function posSTel(){
 function buscarTel(v){
   v=v.trim(); if(v.length<2){closeSugTel();resetCTel();return;}
   const q=v.toLowerCase().replace(/[.\-]/g,'');
-  sugTel=DBTel.filter(c=>{
+  sugTel=baseTel().filter(c=>{
     const r=(c.rut||'').toLowerCase().replace(/[.\-]/g,'');
     const n=(c.nombre||'').toLowerCase();
     return r.startsWith(q)||r.includes(q)||n.includes(q);
@@ -2923,7 +2989,8 @@ async function cargarDashboard(forzar=false){
       fetch(`${CONFIG.GAS_URL}?action=llamadas&scope=todos&token=${encodeURIComponent(_token)}&t=${Date.now()}`).then(r=>r.json()).catch(()=>({ok:false})),
       fetch(`${CONFIG.GAS_URL}?action=clientes&t=${Date.now()}&token=${encodeURIComponent(_token)}`).then(r=>r.json()).catch(()=>({ok:false}))
     ];
-    if(rol==='telefonica'||rol==='mixto'){
+    // Mixto usa la misma base presencial (action=clientes) → no se suma otra vez la cartera telefónica
+    if(rol==='telefonica'){
       pide.push(fetch(`${CONFIG.GAS_URL}?action=clientes_telefonica&token=${encodeURIComponent(_token)}&t=${Date.now()}`).then(r=>r.json()).catch(()=>({ok:false})));
     }
     const [rR,rL,rC,rT]=await Promise.all(pide);
