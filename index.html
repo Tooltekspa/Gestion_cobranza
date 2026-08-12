@@ -89,12 +89,42 @@ tr:hover td{background:var(--pale)}
 .d-red{background:#fdedec;color:var(--red)}.d-ora{background:#fef5e7;color:#d35400}
 .d-yel{background:#fef9e7;color:#b7860b}.d-ok{background:#eafaf1;color:var(--green)}
 .tr-total td{background:var(--pale);font-weight:700;border-top:2px solid var(--md);font-size:.86rem;color:var(--dk)}
-/* CHECKBOX styles */
-.chk-fac{width:17px;height:17px;cursor:pointer;accent-color:var(--dk)}
+/* CHECKBOX styles - custom, tick dentro del recuadro */
+.chk-fac{
+  -webkit-appearance:none;appearance:none;
+  width:19px;height:19px;min-width:19px;max-width:19px;
+  padding:0;margin:0;
+  border:2px solid var(--bdr);border-radius:5px;
+  background:#fff;
+  cursor:pointer;position:relative;
+  display:inline-block;vertical-align:middle;
+  flex:none;
+  transition:background .15s,border-color .15s,box-shadow .15s;
+}
+.chk-fac:hover{border-color:var(--md)}
+.chk-fac:checked{background:var(--dk);border-color:var(--dk)}
+/* el tick: dos bordes rotados 45deg = palito de check */
+.chk-fac:checked::after{
+  content:"";position:absolute;
+  left:5px;top:1px;
+  width:4px;height:9px;
+  border:solid #fff;border-width:0 2.5px 2.5px 0;
+  transform:rotate(43deg);
+}
+/* estado intermedio (algunas seleccionadas) */
+.chk-fac:indeterminate{background:var(--md);border-color:var(--md)}
+.chk-fac:indeterminate::after{
+  content:"";position:absolute;
+  left:3px;top:6px;
+  width:9px;height:0;
+  border-top:2.5px solid #fff;border-radius:2px;
+  transform:none;
+}
+.chk-fac:focus{box-shadow:none}
+.chk-fac:focus-visible{box-shadow:0 0 0 3px rgba(46,109,180,.25)}
 .tr-sel td{background:#e8f1fb}
 .tr-sel td:first-child{position:relative}
-.chk-tick{display:none;color:var(--green);font-size:1.1rem;margin-left:2px;vertical-align:middle}
-.tr-sel .chk-tick{display:inline}
+.chk-tick{display:none}
 
 /* RESUMEN SELECCION */
 .resumen-sel{background:linear-gradient(90deg,#fef9e7,#fffdf0);border:2px solid var(--gold);border-radius:10px;padding:12px 16px;display:none;align-items:center;justify-content:space-between;gap:10px;margin-top:4px}
@@ -1535,7 +1565,7 @@ function mostrarDeuda(c){
     const cls=d.dias>365?"d-red":d.dias>180?"d-ora":d.dias>30?"d-yel":"d-ok";
     const dt=d.dias>0?d.dias+"d venc.":d.dias===0?"Hoy":"Por vencer";
     return `<tr id="tr-${i}">
-      <td><input type="checkbox" class="chk-fac chk-doc" data-i="${i}" onchange="updateSel()" title="Seleccionar"><span class="chk-tick">✔</span></td>
+      <td><input type="checkbox" class="chk-fac chk-doc" data-i="${i}" onchange="updateSel()" title="Seleccionar"></td>
       <td>${d.doc}</td><td>${excelDateToStr(d.vencimiento)}</td>
       <td><span class="dc ${cls}">${dt}</span></td>
       <td class="td-r">$${d.monto.toLocaleString("es-CL")}</td>
@@ -1562,6 +1592,13 @@ function updateSel(){
     if(c.checked){facturasSeleccionadas.push(docs[c.dataset.i]);tr.classList.add("tr-sel");}
     else tr.classList.remove("tr-sel");
   });
+  // sincronizar el checkbox maestro (marcado / intermedio / vacio)
+  const all=document.querySelectorAll(".chk-doc"), master=document.getElementById("chkAll");
+  if(master){
+    const n=facturasSeleccionadas.length;
+    master.checked = n>0 && n===all.length;
+    master.indeterminate = n>0 && n<all.length;
+  }
   actualizarResumen();
 }
 
@@ -2827,7 +2864,7 @@ function mostrarDeudaTel(c){
     const cls=d.dias>365?'d-red':d.dias>180?'d-ora':d.dias>30?'d-yel':'d-ok';
     const dt=d.dias>0?d.dias+'d venc.':d.dias===0?'Hoy':'Por vencer';
     return `<tr id="teltr-${i}">
-      <td><input type="checkbox" class="chk-fac chk-doc-tel" data-i="${i}" onchange="updateSelTel()"><span class="chk-tick">✔</span></td>
+      <td><input type="checkbox" class="chk-fac chk-doc-tel" data-i="${i}" onchange="updateSelTel()"></td>
       <td>${d.doc}</td><td>${excelDateToStr(d.vencimiento)}</td>
       <td><span class="dc ${cls}">${dt}</span></td>
       <td class="td-r">$${d.monto.toLocaleString('es-CL')}</td>
