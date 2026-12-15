@@ -340,6 +340,16 @@ tr:hover td{background:var(--pale)}
 .est-ok{background:#EAF7EC;color:#2E7D32}
 .est-otro{background:#FEF9E7;color:#B7860B}
 .riesgo-off{color:#7A8791;font-style:italic;font-size:12px}
+
+/* ══ RESUMEN PARA ODOO ══ */
+.btn-odoo{width:100%;background:linear-gradient(135deg,#714B67,#8f5f83);color:#fff;border:none;border-radius:11px;padding:12px;font-size:.88rem;font-weight:700;cursor:pointer;font-family:"DM Sans",sans-serif;display:flex;align-items:center;justify-content:center;gap:7px;box-shadow:0 4px 16px rgba(113,75,103,.25);transition:opacity .2s;margin-top:6px}
+.btn-odoo:hover{opacity:.9}
+.odoo-btn{background:none;border:1.5px solid #714B67;color:#714B67;border-radius:7px;padding:5px 11px;font-size:.73rem;cursor:pointer;font-family:"DM Sans",sans-serif;font-weight:600;margin-top:8px;margin-left:6px;transition:all .2s}
+.odoo-btn:hover{background:#f5eef3}
+.modal-odoo{max-width:580px!important;width:94%!important;text-align:left!important}
+.modal-odoo textarea{width:100%;min-height:300px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.78rem;line-height:1.45;background:var(--bg);margin:8px 0}
+.odoo-help{font-size:.74rem;color:var(--soft);background:#f5eef3;border-left:3px solid #714B67;border-radius:6px;padding:7px 10px}
+.odoo-st{font-size:.76rem;font-weight:700;color:var(--green);margin-right:auto;align-self:center}
 </style>
 </head>
 <body>
@@ -587,6 +597,7 @@ tr:hover td{background:var(--pale)}
   <input type="hidden" id="cNombre"><input type="hidden" id="cRut">
   <button class="btn-save" onclick="guardar()">💾 Guardar Registro de Visita</button>
   <button class="btn-pdf-pre" onclick="previewPDF()">📄 Ver / Descargar Ficha PDF</button>
+  <button class="btn-odoo" onclick="resumenOdooVisitaForm()">📋 Copiar resumen para Odoo</button>
   <button class="btn-exp" onclick="syncManual()" style="background:var(--dk);width:100%;justify-content:center;margin-top:8px;padding:11px">☁️ Sincronizar mis registros</button>
 </div>
 
@@ -830,12 +841,25 @@ tr:hover td{background:var(--pale)}
 
   <input type="hidden" id="telCNombre"><input type="hidden" id="telCRut">
   <button class="btn-save" onclick="guardarLlamadaApp()">📞 Registrar Llamada</button>
+  <button class="btn-odoo" onclick="resumenOdooLlamadaForm()">📋 Copiar resumen para Odoo</button>
   <button class="btn-exp" onclick="syncManual()" style="background:var(--dk);width:100%;justify-content:center;margin-top:8px;padding:11px">☁️ Sincronizar mis registros</button>
 </div>
 
 </main>
 
 <div class="toast" id="toast"></div>
+<div class="overlay" id="odooOverlay" onclick="if(event.target===this)cerrarOdoo()">
+  <div class="modal modal-odoo">
+    <h3>📋 Resumen para Odoo</h3>
+    <div class="odoo-help">En Odoo 19: <b>Contactos</b> → abre el cliente → <b>Registrar nota</b> → pega con <b>Ctrl+V</b> (o mantener presionado → Pegar en el celular) → <b>Registrar</b>. Puedes editar el texto antes de copiar.</div>
+    <textarea id="odooTxt" oninput="_odooEditado=true"></textarea>
+    <div class="mbtns">
+      <span class="odoo-st" id="odooSt"></span>
+      <button class="btn-can" onclick="cerrarOdoo()">Cerrar</button>
+      <button class="btn-cfm" style="background:#714B67" onclick="copiarOdooModal()">📋 Copiar</button>
+    </div>
+  </div>
+</div>
 <div class="overlay" id="overlay">
   <div class="modal">
     <h3>¿Eliminar registro?</h3><p>Esta acción no se puede deshacer.</p>
@@ -2726,6 +2750,7 @@ function renderHist(f=""){
         <div style="margin-top:8px">
           ${!v._remote?`<button class="del-btn" onclick="askDelete(${v.id})">🗑️ Eliminar</button>`:""}
           ${v._tipo!=='llamada'?`<button class="pdf-btn" onclick="generarPDF(getVisitaById('${v.id}'))">📄 Descargar PDF</button>`:""}
+          <button class="odoo-btn" onclick="abrirResumenOdoo(getVisitaById('${v.id}'))">📋 Resumen Odoo</button>
         </div>
       </div>
     </div>`).join("");
@@ -3147,6 +3172,159 @@ document.addEventListener('DOMContentLoaded', ()=>{
   const h=document.getElementById('telHora'); if(h&&!h.value) h.value=n.toTimeString().slice(0,5);
   setTimeout(syncLlamadas, 2500);
 });
+</script>
+<script>
+/* ════════════════════════════════════════
+   RESUMEN PARA ODOO 19 (visitas y llamadas)
+   Copia texto + HTML al portapapeles para pegar
+   como "Registrar nota" en el chatter del contacto.
+════════════════════════════════════════ */
+let _odooHtml = '', _odooEditado = false;
+
+function _escH(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+
+function construirResumenOdoo(v){
+  const esLl = v._tipo==='llamada' || v.tipo==='llamada';
+  const clp  = n => '$' + Math.round(Number(n)||0).toLocaleString('es-CL');
+  const fF   = d => d ? (excelDateToStr(d)||d) : '';
+  const fecha = fF(v.fecha) || '—';
+  const hora  = fmtHora(v.hora);
+  const res   = v.resultado || '—';
+  const lblMonto = res==='Pago realizado' ? 'Monto pagado'
+                 : (res==='Promesa de pago' || esLl) ? 'Monto comprometido' : 'Monto';
+
+  const titulo = `${esLl?'📞 LLAMADA':'📍 VISITA'} DE COBRANZA — ${fecha}${hora?' '+hora:''}`;
+  const filas = [];
+  const add = (l,val) => { if(val!==undefined && val!==null && String(val).trim()!=='') filas.push([l,String(val)]); };
+
+  add('Cliente', (v.cliente||'—') + (v.rut ? ` (RUT ${v.rut})` : ''));
+  add('Gestionado por', v._usuario || (typeof _usuario!=='undefined'?_usuario:''));
+  if(!esLl){
+    add('Recibe', [v.cobrador, v.cargo].filter(Boolean).join(' · '));
+    add('Motivo', v.motivo);
+  }
+  add('Resultado', res);
+  if(parseMontoNum(v.montoPagado)) add(lblMonto, clp(parseMontoNum(v.montoPagado)));
+  add('Fecha compromiso de pago', fF(v.fechaPromesa));
+  add(esLl ? 'Próxima llamada' : 'Próxima visita', fF(v.proximaVisita));
+  add('Teléfono contacto', v.telefono);
+  add('Correo contacto', v.email);
+
+  const facts = (v.facturasSeleccionadas||[]).filter(Boolean);
+  const totFact = facts.reduce((s,f)=>s+(Number(f.monto)||0),0);
+  const lineaFact = f => {
+    const est = f.dias>0 ? `${f.dias}d venc.` : f.dias===0 ? 'vence hoy' : 'por vencer';
+    return `${f.doc||'—'} · vence ${fF(f.vencimiento)||'—'} · ${est} · ${clp(f.monto)}`;
+  };
+  if(!facts.length && v._facturas) add('Facturas', v._facturas);
+
+  const geo = !esLl ? v.geo : '';
+  const evid = !esLl ? [ (v.foto||v.tiene_foto)?'foto':'', (v.firma||v.tiene_firma)?'firma':'' ].filter(Boolean).join(' y ') : '';
+
+  // ── Texto plano ──
+  let t = titulo + '\n\n' + filas.map(([l,x])=>`${l}: ${x}`).join('\n');
+  if(facts.length){
+    t += `\n\nFacturas gestionadas (${facts.length} · ${clp(totFact)}):\n` + facts.map(f=>'  • '+lineaFact(f)).join('\n');
+  }
+  if(v.comentarios) t += `\n\nObservaciones:\n${v.comentarios}`;
+  if(geo)  t += `\n\nUbicación GPS: ${geo}`;
+  if(evid) t += `\nEvidencia registrada en app: ${evid}`;
+  t += `\n\n— Registrado desde App Cobranza Tooltek`;
+
+  // ── HTML (se ve con formato en el editor de notas de Odoo) ──
+  let h = `<p><b>${_escH(titulo)}</b></p><p>` + filas.map(([l,x])=>`<b>${_escH(l)}:</b> ${_escH(x)}`).join('<br>') + '</p>';
+  if(facts.length){
+    h += `<p><b>Facturas gestionadas (${facts.length} · ${clp(totFact)}):</b></p><ul>` + facts.map(f=>`<li>${_escH(lineaFact(f))}</li>`).join('') + '</ul>';
+  }
+  if(v.comentarios) h += `<p><b>Observaciones:</b><br>${_escH(v.comentarios).replace(/\n/g,'<br>')}</p>`;
+  if(geo || evid){
+    h += '<p>';
+    if(geo)  h += `<b>Ubicación GPS:</b> <a href="https://maps.google.com/?q=${encodeURIComponent(geo)}">${_escH(geo)}</a>`;
+    if(geo && evid) h += '<br>';
+    if(evid) h += `<b>Evidencia registrada en app:</b> ${_escH(evid)}`;
+    h += '</p>';
+  }
+  h += '<p><i>— Registrado desde App Cobranza Tooltek</i></p>';
+  return { text:t, html:h };
+}
+
+async function copiarAlPortapapeles(text, html){
+  try{
+    if(navigator.clipboard && window.ClipboardItem && html){
+      await navigator.clipboard.write([new ClipboardItem({
+        'text/plain': new Blob([text],{type:'text/plain'}),
+        'text/html':  new Blob([html],{type:'text/html'})
+      })]);
+      return true;
+    }
+    if(navigator.clipboard){ await navigator.clipboard.writeText(text); return true; }
+  }catch(e){ /* sigue al método antiguo */ }
+  try{
+    const ta=document.createElement('textarea');
+    ta.value=text; ta.style.position='fixed'; ta.style.opacity='0';
+    document.body.appendChild(ta); ta.select();
+    const ok=document.execCommand('copy'); ta.remove(); return ok;
+  }catch(e){ return false; }
+}
+
+async function abrirResumenOdoo(v){
+  if(!v){ showToast('⚠️ Registro no encontrado','err'); return; }
+  const r = construirResumenOdoo(v);
+  _odooHtml = r.html; _odooEditado = false;
+  document.getElementById('odooTxt').value = r.text;
+  document.getElementById('odooSt').textContent = '';
+  document.getElementById('odooOverlay').classList.add('open');
+  const ok = await copiarAlPortapapeles(r.text, r.html);
+  document.getElementById('odooSt').textContent = ok ? '✅ Copiado — pégalo en Odoo' : 'Selecciona el texto y cópialo';
+  if(ok) showToast('📋 Resumen copiado para Odoo','ok');
+}
+
+async function copiarOdooModal(){
+  const txt = document.getElementById('odooTxt').value;
+  const html = _odooEditado ? '<p>'+_escH(txt).replace(/\n/g,'<br>')+'</p>' : _odooHtml;
+  const ok = await copiarAlPortapapeles(txt, html);
+  document.getElementById('odooSt').textContent = ok ? '✅ Copiado — pégalo en Odoo' : '❌ No se pudo copiar';
+  showToast(ok?'📋 Copiado':'No se pudo copiar', ok?'ok':'err');
+}
+function cerrarOdoo(){ document.getElementById('odooOverlay').classList.remove('open'); }
+
+/* Desde el formulario de Nueva Visita (antes o sin guardar) */
+function resumenOdooVisitaForm(){
+  const nombre=document.getElementById('cNombre').value.trim()||document.getElementById('rutS').value.trim();
+  if(!nombre){ showToast('⚠️ Selecciona un cliente primero','err'); return; }
+  const fmtF=s=>{if(!s)return"";const[y,m,d]=s.split("-");return d&&m&&y?`${d}-${m}-${y}`:s;};
+  abrirResumenOdoo({
+    tipo:'visita', cliente:nombre, rut:document.getElementById('cRut').value,
+    email:document.getElementById('visitaEmail').value.trim()||(CA?CA.email:''),
+    telefono:document.getElementById('visitaTelefono').value.trim()||document.getElementById('telefono').value,
+    fecha:fmtF(document.getElementById('fecha').value), hora:document.getElementById('hora').value,
+    cobrador:document.getElementById('cobrador').value, cargo:document.getElementById('cargo').value,
+    motivo:document.getElementById('motivo').value,
+    resultado:document.getElementById('resultado').value||'(sin resultado)',
+    montoPagado:getMontoPagadoNum(), facturasSeleccionadas:[...facturasSeleccionadas],
+    fechaPromesa:fmtF(document.getElementById('fechaPromesa').value),
+    proximaVisita:fmtF(document.getElementById('proximaVisita').value),
+    comentarios:document.getElementById('comentarios').value,
+    geo:geo?(geo.lng?geo.lat+", "+geo.lng:geo.lat):'', foto, firma
+  });
+}
+
+/* Desde el formulario de Llamadas (antes o sin guardar) */
+function resumenOdooLlamadaForm(){
+  const nombre=document.getElementById('telCNombre').value.trim()||document.getElementById('telRutS').value.trim();
+  if(!nombre){ showToast('⚠️ Selecciona un cliente primero','err'); return; }
+  const fmtF=s=>{if(!s)return"";const[y,m,d]=s.split("-");return d&&m&&y?`${d}-${m}-${y}`:s;};
+  abrirResumenOdoo({
+    tipo:'llamada', cliente:nombre, rut:document.getElementById('telCRut').value,
+    telefono:CATel?(CATel.telefono||CATel.movil||''):'',
+    fecha:fmtF(document.getElementById('telFecha').value), hora:document.getElementById('telHora').value,
+    resultado:document.getElementById('telResultado').value||'(sin resultado)',
+    montoPagado:getMontoTelNum(), facturasSeleccionadas:[...factSelTel],
+    fechaPromesa:fmtF(document.getElementById('telFechaPromesa').value),
+    proximaVisita:fmtF(document.getElementById('telProx').value),
+    comentarios:document.getElementById('telComentarios').value
+  });
+}
 </script>
 </body>
 </html>
