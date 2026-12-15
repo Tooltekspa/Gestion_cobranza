@@ -709,11 +709,13 @@ tr:hover td{background:var(--pale)}
     <div class="admin-body">
       <div id="nuevoUserForm" style="display:none" class="nuevo-user-form">
         <div class="field"><label>Usuario</label><input type="text" id="nuUsuario" placeholder="juan.perez" autocapitalize="none"></div>
-        <div class="field"><label>Contraseña</label><input type="text" id="nuClave" placeholder="Clave segura"></div>
+        <div class="field"><label>Contraseña</label><input type="password" id="nuClave" placeholder="Mínimo 8 caracteres" autocomplete="new-password"></div>
         <div class="field"><label>Nombre completo</label><input type="text" id="nuNombre" placeholder="Juan Pérez"></div>
         <div class="field"><label>Rol</label>
           <select id="nuRol">
-            <option value="cobrador">Cobrador</option>
+            <option value="presencial">Cobranza presencial</option>
+            <option value="telefonica">Cobranza telefónica</option>
+            <option value="mixto">Mixto (presencial + telefónica)</option>
             <option value="admin">Administrador</option>
           </select>
         </div>
@@ -1319,10 +1321,49 @@ const CONFIG = {
    ► KEY: misma API_KEY definida en el Code.gs del Gestor
 ════════════════════════════════════════ */
 const CRUCE = {
-  URL: 'https://script.google.com/macros/s/AKfycbxdfEPB4ybESUHg1iEgrB9kgCye5P_bM9sI0PZQOYdCVxj71V-axkFD35QAePO9mBr0jA/exec',
-  KEY: 'f54344c33615a34f2a2e963e3861c2330f91243243999230a3ab3d1abecb4b4c',
+  // La URL y la API key del Gestor de Cheques viven en el servidor (Propiedades del script).
+  // La app consulta a través del backend de Cobranza con el token de sesión.
   CACHE_MS: 10 * 60 * 1000   // refresca alertas cada 10 min
 };
+
+/* ════════════════════════════════════════
+   SEGURIDAD — helpers globales
+════════════════════════════════════════ */
+/* Escapa texto antes de insertarlo como HTML (evita XSS) */
+function esc(v){
+  return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+/* Envío POST al backend (text/plain → sin preflight CORS). La clave y los datos no viajan en la URL. */
+async function apiPost(action, payload){
+  const body = JSON.stringify(Object.assign({action, token:_token}, payload||{}));
+  const res = await fetch(CONFIG.GAS_URL, {method:'POST', body});
+  return JSON.parse(await res.text());
+}
+/* Si el servidor responde SESION_EXPIRADA en cualquier llamada → volver al login
+   (los registros pendientes NO se pierden: se sincronizan al volver a entrar). */
+(function(){
+  const _fetch = window.fetch.bind(window);
+  window.fetch = async function(input, init){
+    const res = await _fetch(input, init);
+    try{
+      const url = typeof input === 'string' ? input : (input && input.url) || '';
+      if(url.indexOf(CONFIG.GAS_URL) === 0){
+        res.clone().json().then(j=>{
+          if(j && j.ok === false && j.error === 'SESION_EXPIRADA') sesionExpirada();
+        }).catch(()=>{});
+      }
+    }catch(e){}
+    return res;
+  };
+})();
+let _avisoExpiracion = 0;
+function sesionExpirada(){
+  if(!_token) return;
+  if(Date.now() - _avisoExpiracion < 5000) return;
+  _avisoExpiracion = Date.now();
+  cerrarSesionApp(false, false);
+  setTimeout(()=>showToast('🔒 Tu sesión expiró — ingresa nuevamente. Tus registros pendientes se guardaron.','err'), 50);
+}
 
 let ALERTAS_PROT = {};        // rut -> {semaforo, cheques, montoProtestado, ...}
 const _fichasRiesgo = {};     // cache en memoria de fichas por rut
@@ -1339,7 +1380,8 @@ async function cargarAlertasProtestos(force){
     if(!force && cache && (Date.now() - cache.ts) < CRUCE.CACHE_MS){
       ALERTAS_PROT = cache.data; return;
     }
-    const r = await fetch(`${CRUCE.URL}?action=alertas&key=${CRUCE.KEY}`).then(x=>x.json());
+    if(!_token) return;
+    const r = await fetch(`${CONFIG.GAS_URL}?action=cheques_alertas&token=${encodeURIComponent(_token)}`).then(x=>x.json());
     if(r.ok){
       ALERTAS_PROT = r.data || {};
       localStorage.setItem('gc_alertas', JSON.stringify({ts: Date.now(), data: ALERTAS_PROT}));
@@ -1364,7 +1406,7 @@ function chipEstado(est){
   let cls = 'est-otro';
   if(/pendiente|protestad|vigente|impago/.test(el)) cls = 'est-pend';
   else if(/resuelt|aclarad|pagad|regulariz|recuperad|cerrad/.test(el)) cls = 'est-ok';
-  return `<span class="est-chip ${cls}">${e}</span>`;
+  return `<span class="est-chip ${cls}">${esc(e)}</span>`;
 }
 
 function esVigente(est){
@@ -1380,23 +1422,35 @@ async function renderPanelRiesgo(rut, contId){
   cont.className = 'riesgo-card'; cont.innerHTML = '';
   const alerta = ALERTAS_PROT[rutN];
 
-  // Sin protestos conocidos: tarjeta verde discreta solo si hay datos del cruce
+  // Sin protestos vigentes: tarjeta verde discreta solo si hay datos del cruce
   if(!alerta || !alerta.cheques){
     if(Object.keys(ALERTAS_PROT).length){
       cont.classList.add('on','rc-ok');
-      cont.innerHTML = '<h4>✔ Sin cheques protestados</h4>';
+      const h = alerta && alerta.historicos ? alerta.historicos : 0;
+      cont.innerHTML = h
+        ? `<h4>✔ Sin protestos vigentes (${h} en historial, ya regularizado${h>1?'s':''})</h4>`
+        : '<h4>✔ Sin cheques protestados</h4>';
     }
     return;
   }
 
   const clp = v => '$' + Math.round(v||0).toLocaleString('es-CL');
+  // Exposición = deuda vigente del cliente en Cobranza + cheques protestados pendientes
+  const deudaCli = (()=>{
+    const bases = [].concat(typeof DB!=='undefined'?DB:[], typeof DBTel!=='undefined'?DBTel:[]);
+    const c = bases.find(x=>normRutCruce(x.rut)===rutN);
+    if(!c) return alerta.totalVencido||0;
+    const t = (c.total_adeudado!==undefined && String(c.total_adeudado).trim()!=='') ? c.total_adeudado : c.monto_total;
+    return Number(String(t||0).replace(/[^0-9.-]/g,''))||0;
+  })();
   cont.classList.add('on');
   cont.innerHTML = `<h4 id="${contId}_titulo">⚠️ Cheques protestados (${alerta.cheques})</h4>
     <div class="riesgo-body">
       <div class="riesgo-resumen" id="${contId}_resumen">
         <span>Cheques: <b class="rr-rojo">${alerta.cheques}</b></span>
         <span>Protestado: <b class="rr-rojo">${clp(alerta.montoProtestado)}</b></span>
-        <span>Exposición: <b>${clp((alerta.totalVencido||0) + (alerta.montoProtestado||0))}</b></span>
+        <span>Exposición: <b>${clp(deudaCli + (alerta.montoProtestado||0))}</b></span>
+        ${alerta.diasMax!=null?`<span>Más antiguo: <b class="rr-rojo">${alerta.diasMax} días</b></span>`:''}
       </div>
       <div class="riesgo-off">Cargando detalle…</div>
     </div>`;
@@ -1405,7 +1459,7 @@ async function renderPanelRiesgo(rut, contId){
   let ficha = _fichasRiesgo[rutN];
   if(!ficha){
     try{
-      const r = await fetch(`${CRUCE.URL}?action=cliente&rut=${encodeURIComponent(rutN)}&key=${CRUCE.KEY}`).then(x=>x.json());
+      const r = await fetch(`${CONFIG.GAS_URL}?action=cheques_cliente&rut=${encodeURIComponent(rutN)}&token=${encodeURIComponent(_token)}`).then(x=>x.json());
       if(r.ok && r.data){ ficha = r.data; _fichasRiesgo[rutN] = ficha; }
     }catch(e){ /* offline: se queda con el resumen */ }
   }
@@ -1433,14 +1487,14 @@ async function renderPanelRiesgo(rut, contId){
     if(resumen) resumen.innerHTML = `
         <span>Vigentes: <b class="rr-rojo">${vigentes.length}</b></span>
         <span>Monto vigente: <b class="rr-rojo">${clp(montoVig)}</b></span>
-        <span>Exposición: <b>${clp((alerta.totalVencido||0) + montoVig)}</b></span>`;
+        <span>Exposición: <b>${clp(deudaCli + montoVig)}</b></span>`;
   }
 
   det.outerHTML = `<div class="riesgo-twrap"><table>
     <thead><tr><th>N° Cheque</th><th>F. Rechazo</th><th style="text-align:right">Monto</th><th>Motivo</th><th>Estado</th></tr></thead>
     <tbody>${ficha.cheques.map(c=>`<tr>
-      <td>${c.numero||'—'}</td><td>${c.fechaRechazo||'—'}</td>
-      <td class="td-r monto-prot">${clp(c.monto)}</td><td>${c.motivo||'—'}</td>
+      <td>${esc(c.numero||'—')}</td><td>${esc(c.fechaRechazo||'—')}</td>
+      <td class="td-r monto-prot">${clp(c.monto)}</td><td>${esc(c.motivo||'—')}</td>
       <td>${chipEstado(c.estado)}</td>
     </tr>`).join('')}</tbody>
   </table></div>`;
@@ -1569,7 +1623,7 @@ function buscar(v){
   if(!sugData.length){box.innerHTML=`<div class="si-empty">Sin resultados</div>`;box.classList.add("open");return;}
   box.innerHTML=sugData.map((c,i)=>{
     const nd=c.documentos.length, tot=c.monto_total>0?" · $"+c.monto_total.toLocaleString("es-CL"):"";
-    return `<div class="si" onmousedown="selC(${i})"><div class="si-name">${c.nombre||c.rut}${badgeProt(c.rut)}</div><div class="si-meta">${c.rut}${c.ciudad?" · "+c.ciudad:""}${nd?" · "+nd+" doc"+tot:""}</div></div>`;
+    return `<div class="si" onmousedown="selC(${i})"><div class="si-name">${esc(c.nombre||c.rut)}${badgeProt(c.rut)}</div><div class="si-meta">${esc(c.rut)}${c.ciudad?" · "+esc(c.ciudad):""}${nd?" · "+nd+" doc"+tot:""}</div></div>`;
   }).join("");
   box.classList.add("open");
 }
@@ -1619,7 +1673,7 @@ function mostrarDeuda(c){
     const dt=d.dias>0?d.dias+"d venc.":d.dias===0?"Hoy":"Por vencer";
     return `<tr id="tr-${i}">
       <td><input type="checkbox" class="chk-fac chk-doc" data-i="${i}" onchange="updateSel()" title="Seleccionar"></td>
-      <td>${d.doc}</td><td>${excelDateToStr(d.vencimiento)}</td>
+      <td>${esc(d.doc)}</td><td>${esc(excelDateToStr(d.vencimiento))}</td>
       <td><span class="dc ${cls}">${dt}</span></td>
       <td class="td-r">$${d.monto.toLocaleString("es-CL")}</td>
     </tr>`;
@@ -2108,11 +2162,8 @@ async function cargarDesdeSheets() {
   btn.textContent = '⏳ Cargando...'; btn.disabled = true;
   try {
     const url = `${CONFIG.GAS_URL}?action=clientes&t=${Date.now()}&token=${encodeURIComponent(_token)}`;
-    console.log('[Sheets] Fetching:', url);
     const res = await fetch(url);
-    console.log('[Sheets] Status:', res.status, res.statusText);
     const text = await res.text();
-    console.log('[Sheets] Response:', text.substring(0, 300));
     let json;
     try { json = JSON.parse(text); }
     catch(pe) { throw new Error('Respuesta no es JSON: ' + text.substring(0,100)); }
@@ -2196,10 +2247,7 @@ async function enviarVisitaSheets(v) {
     return;
   }
   try {
-    const vSync = prepararParaSync(v);
-    const gasUrl = CONFIG.GAS_URL + '?action=guardar_visita&token=' + encodeURIComponent(_token) + '&data=' + encodeURIComponent(JSON.stringify(vSync));
-    const res = await fetch(gasUrl);
-    const json = JSON.parse(await res.text());
+    const json = await apiPost('guardar_visita', {data: prepararParaSync(v)});
     if (json.ok) {
       marcarSynced(v.id);
       showToast('☁️ Visita enviada a Sheets', 'ok');
@@ -2238,9 +2286,7 @@ async function syncPendientes() {
   let enviados = 0;
   for (const v of [...pendientes]) {
     try {
-      const url2 = CONFIG.GAS_URL + '?action=guardar_visita&token=' + encodeURIComponent(_token) + '&data=' + encodeURIComponent(JSON.stringify(prepararParaSync(v)));
-      const res = await fetch(url2);
-      const json = JSON.parse(await res.text());
+      const json = await apiPost('guardar_visita', {data: prepararParaSync(v)});
       if (json.ok) { marcarSynced(v.id); enviados++; }
       else console.error('[Sync] Fallo', v.id, json.error);
     } catch(err) {
@@ -2261,34 +2307,16 @@ async function testConexion() {
   if (!navigator.onLine) { showToast('📵 Sin internet', 'err'); return; }
   showToast('🔧 Probando conexión...', '');
   try {
-    // Test 1: ping
-    const r1 = await fetch(`${CONFIG.GAS_URL}?action=ping&t=${Date.now()}`);
-    const t1 = await r1.text();
-    console.log('[Test] Ping:', t1);
-
-    // Test 2: guardar visita de prueba
-    const testVisita = {
-      id: 'TEST-' + Date.now(),
-      cliente: 'TEST_DIAGNOSTICO',
-      rut: '0-0',
-      fecha: '01-01-2000',
-      hora: '00:00',
-      cobrador: 'Sistema',
-      resultado: 'test',
-      timestamp: new Date().toISOString()
-    };
-    const r2 = await fetch(CONFIG.GAS_URL + '?action=guardar_visita&data=' + encodeURIComponent(JSON.stringify(testVisita)));
-    const t2 = await r2.text();
-    console.log('[Test] Guardar visita:', t2);
-
-    const j1 = JSON.parse(t1);
-    const j2 = JSON.parse(t2);
-
-    const msg = `Ping: ${j1.ok?'✅':'❌'} | Guardar: ${j2.ok?'✅':'❌ '+j2.error}`;
-    alert('Resultado diagnóstico:\n\n' + msg + '\n\nRevisa el Sheet de Registros para confirmar que aparece TEST_DIAGNOSTICO');
-    showToast(j2.ok ? '✅ Conexión OK — revisa el Sheet' : '❌ ' + j2.error, j2.ok?'ok':'err');
+    const j1 = await fetch(`${CONFIG.GAS_URL}?action=ping&t=${Date.now()}`).then(r=>r.json());
+    const j2 = await fetch(`${CONFIG.GAS_URL}?action=verificar&token=${encodeURIComponent(_token)}&t=${Date.now()}`).then(r=>r.json());
+    const sesionOk = j2.ok && j2.data && j2.data.valido;
+    const pend = getPendientes().length + (typeof getLlamadasPend==='function' ? getLlamadasPend().length : 0);
+    alert('Resultado diagnóstico:\n\n'
+      + `Servidor: ${j1.ok?'✅ responde':'❌ sin respuesta'}\n`
+      + `Sesión: ${sesionOk?'✅ válida':'❌ vencida (vuelve a ingresar)'}\n`
+      + `Registros pendientes en este equipo: ${pend}`);
+    showToast(j1.ok && sesionOk ? '✅ Conexión OK' : '❌ Revisa el diagnóstico', j1.ok && sesionOk ? 'ok' : 'err');
   } catch(err) {
-    console.error('[Test] Error:', err);
     alert('Error de conexión:\n\n' + err.message);
     showToast('❌ ' + err.message, 'err');
   }
@@ -2367,9 +2395,7 @@ async function doLogin() {
   ocultarErrorLogin();
 
   try {
-    const url = `${CONFIG.GAS_URL}?action=login&usuario=${encodeURIComponent(user)}&clave=${encodeURIComponent(pass)}`;
-    const res = await fetch(url);
-    const json = await res.json();
+    const json = await apiPost('login', {usuario:user, clave:pass});
 
     if (json.ok && json.data && json.data.token) {
       _token = json.data.token;
@@ -2406,14 +2432,17 @@ function ocultarErrorLogin() {
   document.getElementById('loginErr').classList.remove('show');
 }
 
-function cerrarSesionApp(confirmar = true) {
+function cerrarSesionApp(confirmar = true, limpiar = true) {
   if (confirmar && !confirm('¿Cerrar sesión?')) return;
-  if (_token) {
-    fetch(`${CONFIG.GAS_URL}?action=logout&token=${encodeURIComponent(_token)}`).catch(()=>{});
-  }
+  if (_token) apiPost('logout', {}).catch(()=>{});
   _token = ''; _usuario = '';
-  sessionStorage.removeItem('gc_token');
-  sessionStorage.removeItem('gc_usuario');
+  ['gc_token','gc_usuario','gc_rol','gc_tel'].forEach(k => sessionStorage.removeItem(k));
+  if (limpiar) {
+    // Al salir: borrar bases de clientes y alertas guardadas en el equipo.
+    // Las visitas/llamadas NO sincronizadas se conservan (no se pierde trabajo).
+    ['db_cache','dbtel_cache','gc_alertas'].forEach(k => localStorage.removeItem(k));
+    try { DB = []; if (typeof DBTel !== 'undefined') DBTel = []; ALERTAS_PROT = {}; } catch(e) {}
+  }
   mostrarLogin();
   showToast('Sesión cerrada', '');
 }
@@ -2444,12 +2473,12 @@ async function cargarUsuarios() {
     }
     tbody.innerHTML = json.data.usuarios.map(u => `
       <tr>
-        <td><strong>${u.usuario}</strong></td>
-        <td>${u.nombre}</td>
-        <td><span class="badge-rol rol-${u.rol}">${u.rol}</span></td>
+        <td><strong>${esc(u.usuario)}</strong></td>
+        <td>${esc(u.nombre)}</td>
+        <td><span class="badge-rol ${String(u.rol).toLowerCase().indexOf('admin')>=0?'rol-admin':'rol-cobrador'}">${esc(u.rol)}</span></td>
         <td><span class="badge-activo activo-${u.activo?'si':'no'}">${u.activo?'Activo':'Inactivo'}</span></td>
-        <td style="font-size:.75rem;color:var(--soft)">${u.ultimoLogin||'—'}</td>
-        <td>${u.usuario!=='admin'?`<button class="btn-toggle ${u.activo?'si':'no'}" onclick="toggleUsuario('${u.usuario}')">${u.activo?'Desactivar':'Activar'}</button>`:''}</td>
+        <td style="font-size:.75rem;color:var(--soft)">${esc(u.ultimoLogin||'—')}</td>
+        <td>${u.usuario!=='admin'?`<button class="btn-toggle ${u.activo?'si':'no'}" data-u="${esc(u.usuario)}" onclick="toggleUsuario(this.dataset.u)">${u.activo?'Desactivar':'Activar'}</button>`:''}</td>
       </tr>`).join('');
   } catch(err) {
     showToast('Error al cargar usuarios: ' + err.message, 'err');
@@ -2469,11 +2498,11 @@ async function cargarSesiones() {
     const clsTipo = t => t==='LOGIN'?'log-login':t==='LOGOUT'?'log-logout':'log-fail';
     tbody.innerHTML = json.data.sesiones.map(s => `
       <tr>
-        <td>${s.fecha}</td>
-        <td>${s.hora}</td>
-        <td><strong>${s.usuario}</strong></td>
-        <td>${s.nombre}</td>
-        <td><span class="${clsTipo(s.tipo)}">${s.tipo}</span></td>
+        <td>${esc(s.fecha)}</td>
+        <td>${esc(s.hora)}</td>
+        <td><strong>${esc(s.usuario)}</strong></td>
+        <td>${esc(s.nombre)}</td>
+        <td><span class="${clsTipo(s.tipo)}">${esc(s.tipo)}</span></td>
       </tr>`).join('');
   } catch(err) {
     showToast('Error al cargar sesiones: ' + err.message, 'err');
@@ -2483,8 +2512,7 @@ async function cargarSesiones() {
 async function toggleUsuario(usuario) {
   if (!confirm(`¿Cambiar estado del usuario "${usuario}"?`)) return;
   try {
-    const res  = await fetch(`${CONFIG.GAS_URL}?action=toggle_usuario&token=${encodeURIComponent(_token)}&usuario=${encodeURIComponent(usuario)}`);
-    const json = await res.json();
+    const json = await apiPost('toggle_usuario', {usuario});
     if (!json.ok) throw new Error(json.error);
     showToast(`✅ Usuario ${json.data.activo ? 'activado' : 'desactivado'}`, 'ok');
     cargarUsuarios();
@@ -2503,11 +2531,8 @@ async function crearUsuario() {
   const rol     = document.getElementById('nuRol').value;
   if (!usuario || !clave || !nombre) { showToast('⚠️ Completa todos los campos', 'err'); return; }
   try {
-    const url = `${CONFIG.GAS_URL}?action=crear_usuario&token=${encodeURIComponent(_token)}`
-      + `&nuevo_usuario=${encodeURIComponent(usuario)}&nueva_clave=${encodeURIComponent(clave)}`
-      + `&nuevo_nombre=${encodeURIComponent(nombre)}&nuevo_rol=${encodeURIComponent(rol)}`;
-    const res  = await fetch(url);
-    const json = await res.json();
+  if (clave.length < 8) { showToast('⚠️ La clave debe tener al menos 8 caracteres', 'err'); return; }
+    const json = await apiPost('crear_usuario', {nuevo_usuario:usuario, nueva_clave:clave, nuevo_nombre:nombre, nuevo_rol:rol});
     if (!json.ok) throw new Error(json.error);
     showToast('✅ Usuario creado', 'ok');
     ['nuUsuario','nuClave','nuNombre'].forEach(id => document.getElementById(id).value = '');
@@ -2629,9 +2654,7 @@ async function doLogin() {
   btn.textContent = 'Verificando...'; btn.disabled = true;
   ocultarErrorLogin();
   try {
-    const url = `${CONFIG.GAS_URL}?action=login&usuario=${encodeURIComponent(user)}&clave=${encodeURIComponent(pass)}`;
-    const res = await fetch(url);
-    const json = await res.json();
+    const json = await apiPost('login', {usuario:user, clave:pass});
     if (json.ok && json.data && json.data.token) {
       _token = json.data.token;
       _usuario = json.data.nombre || user;
@@ -2750,7 +2773,7 @@ function renderHist(f=""){
   if(!lista.length){cnt.innerHTML=`<div class="empty"><div class="ic">📭</div><p>${f?"Sin resultados":"No hay registros aún"}</p></div>`;return;}
   const bc={"Pago realizado":"bp","Promesa de pago":"bpr","Cliente ausente":"ba","Negativa de pago":"bn","Reagendar visita":"br","Volver a llamar":"br","Otro":"bo"};
   const vc2={"Pago realizado":"vp","Promesa de pago":"vpr","Cliente ausente":"va","Negativa de pago":"vn","Reagendar visita":"vr","Volver a llamar":"vr"};
-  cnt.innerHTML=(window._histLista=lista).map((v,_i)=>`
+  cnt.innerHTML=(window._histLista=lista).map((v0,_i)=>{ const v=escRegistro(v0); return `
     <div class="vc ${vc2[v.resultado]||""}">
       <div class="vh" onclick="toggleV('h${_i}')">
         <div><div class="vn2">${v._tipo==='llamada'?'📞 ':''}${v.cliente}</div>
@@ -2783,7 +2806,21 @@ function renderHist(f=""){
           <button class="odoo-btn" onclick="abrirResumenOdoo(_histLista[${_i}])">📋 Resumen Odoo</button>
         </div>
       </div>
-    </div>`).join("");
+    </div>`; }).join("");
+}
+
+/* Copia del registro con todo el texto escapado (evita XSS en el historial).
+   Foto/firma solo se aceptan si son imágenes embebidas (data:image/...). */
+function escRegistro(v){
+  const o={};
+  Object.keys(v||{}).forEach(k=>{
+    const x=v[k];
+    if(k==='foto'||k==='firma') o[k]=(typeof x==='string'&&/^data:image\/(png|jpe?g|webp);base64,/i.test(x))?x:'';
+    else if(typeof x==='string') o[k]=esc(x);
+    else o[k]=x;
+  });
+  if(!/^\d+$/.test(String(o.id||''))) o.id=JSON.stringify(String(o.id||'')).replace(/"/g,'&quot;');
+  return o;
 }
 
 /* ── BOTÓN SINCRONIZAR TODO (reenvía TODAS las visitas no sincronizadas + llamadas) ── */
@@ -2800,9 +2837,7 @@ async function syncManual() {
     const v = pendientesV[i];
     if (txt) txt.textContent = `⏳ Visita ${i+1}/${pendientesV.length}...`;
     try {
-      const url = CONFIG.GAS_URL + '?action=guardar_visita&token=' + encodeURIComponent(_token) + '&data=' + encodeURIComponent(JSON.stringify(prepararParaSync(v)));
-      const res = await fetch(url);
-      const j = JSON.parse(await res.text());
+      const j = await apiPost('guardar_visita', {data: prepararParaSync(v)});
       if (j.ok) { marcarSynced(v.id); okV++; }
     } catch(e) { console.error('[Sync visita]', v.id, e.message); }
   }
@@ -2878,7 +2913,7 @@ function buscarTel(v){
   if(!sugTel.length){box.innerHTML='<div class="si-empty">Sin resultados</div>';box.classList.add('open');return;}
   box.innerHTML=sugTel.map((c,i)=>{
     const nd=c.documentos.length, tot=c.monto_total>0?' · $'+c.monto_total.toLocaleString('es-CL'):'';
-    return `<div class="si" onmousedown="selCTel(${i})"><div class="si-name">${c.nombre||c.rut}${badgeProt(c.rut)}</div><div class="si-meta">${c.rut}${c.ciudad?' · '+c.ciudad:''}${nd?' · '+nd+' doc'+tot:''}</div></div>`;
+    return `<div class="si" onmousedown="selCTel(${i})"><div class="si-name">${esc(c.nombre||c.rut)}${badgeProt(c.rut)}</div><div class="si-meta">${esc(c.rut)}${c.ciudad?' · '+esc(c.ciudad):''}${nd?' · '+nd+' doc'+tot:''}</div></div>`;
   }).join('');
   box.classList.add('open');
 }
@@ -2921,7 +2956,7 @@ function mostrarDeudaTel(c){
     const dt=d.dias>0?d.dias+'d venc.':d.dias===0?'Hoy':'Por vencer';
     return `<tr id="teltr-${i}">
       <td><input type="checkbox" class="chk-fac chk-doc-tel" data-i="${i}" onchange="updateSelTel()"></td>
-      <td>${d.doc}</td><td>${excelDateToStr(d.vencimiento)}</td>
+      <td>${esc(d.doc)}</td><td>${esc(excelDateToStr(d.vencimiento))}</td>
       <td><span class="dc ${cls}">${dt}</span></td>
       <td class="td-r">$${d.monto.toLocaleString('es-CL')}</td>
     </tr>`;
@@ -3002,8 +3037,7 @@ function setLlamadasPend(a){ try{localStorage.setItem('ll_pending', JSON.stringi
 async function enviarLlamada(v){
   if(!navigator.onLine || !CONFIG.GAS_URL || CONFIG.GAS_URL.includes('PEGA_AQUI')){ const p=getLlamadasPend(); p.push(v); setLlamadasPend(p); return false; }
   try{
-    const url=CONFIG.GAS_URL+'?action=guardar_llamada&token='+encodeURIComponent(_token)+'&data='+encodeURIComponent(JSON.stringify(v));
-    const res=await fetch(url); const j=JSON.parse(await res.text());
+    const j=await apiPost('guardar_llamada',{data:v});
     if(j.ok) return true; throw new Error(j.error||'Error');
   }catch(err){ const p=getLlamadasPend(); p.push(v); setLlamadasPend(p); return false; }
 }
@@ -3013,8 +3047,7 @@ async function syncLlamadas(){
   const rest=[]; let env=0;
   for(const v of p){
     try{
-      const url=CONFIG.GAS_URL+'?action=guardar_llamada&token='+encodeURIComponent(_token)+'&data='+encodeURIComponent(JSON.stringify(v));
-      const res=await fetch(url); const j=JSON.parse(await res.text());
+      const j=await apiPost('guardar_llamada',{data:v});
       if(j.ok) env++; else rest.push(v);
     }catch(e){ rest.push(v); }
   }
@@ -3461,8 +3494,8 @@ function pintarListaFV(p){
   } else {
     list.innerHTML = `<div class="fv-head">${items.length} cliente${items.length>1?'s':''} · ${r.txt} · ${clp(tot)}</div>` +
       items.map((x,i)=>`<div class="fv-item" onclick="abrirFV('${p}',${i})">
-        <div><div class="nm">${x.c.nombre||x.c.rut}${badgeProt(x.c.rut)}</div>
-        <div class="mt">${x.c.rut||''}${x.c.ciudad?' · '+x.c.ciudad:''} · ${x.n} factura${x.n>1?'s':''} · máx. ${x.max} días</div></div>
+        <div><div class="nm">${esc(x.c.nombre||x.c.rut)}${badgeProt(x.c.rut)}</div>
+        <div class="mt">${esc(x.c.rut||'')}${x.c.ciudad?' · '+esc(x.c.ciudad):''} · ${x.n} factura${x.n>1?'s':''} · máx. ${x.max} días</div></div>
         <div class="am">${clp(x.monto)}</div></div>`).join('');
   }
   list.classList.add('on');
