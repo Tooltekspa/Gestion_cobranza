@@ -2720,14 +2720,14 @@ function renderHist(f=""){
   if(!lista.length){cnt.innerHTML=`<div class="empty"><div class="ic">📭</div><p>${f?"Sin resultados":"No hay registros aún"}</p></div>`;return;}
   const bc={"Pago realizado":"bp","Promesa de pago":"bpr","Cliente ausente":"ba","Negativa de pago":"bn","Reagendar visita":"br","Volver a llamar":"br","Otro":"bo"};
   const vc2={"Pago realizado":"vp","Promesa de pago":"vpr","Cliente ausente":"va","Negativa de pago":"vn","Reagendar visita":"vr","Volver a llamar":"vr"};
-  cnt.innerHTML=lista.map(v=>`
+  cnt.innerHTML=(window._histLista=lista).map((v,_i)=>`
     <div class="vc ${vc2[v.resultado]||""}">
-      <div class="vh" onclick="toggleV('${v.id}')">
+      <div class="vh" onclick="toggleV('h${_i}')">
         <div><div class="vn2">${v._tipo==='llamada'?'📞 ':''}${v.cliente}</div>
         <div class="vm">${v.rut?v.rut+" · ":""}${excelDateToStr(v.fecha)}${v.hora?" · "+fmtHora(v.hora):""}${(v.cobrador||v._usuario)?" · "+(v.cobrador||v._usuario):""}</div></div>
         <span class="bdg ${bc[v.resultado]||"bo"}">${v.resultado}</span>
       </div>
-      <div class="vb" id="vb-${v.id}">
+      <div class="vb" id="vb-h${_i}">
         <div class="dg">
           ${v._remote&&v._usuario?`<div class="di"><label>Registrado por</label><p style="font-weight:700;color:var(--dk)">${v._usuario}</p></div>`:""}
           ${v._tipo==='llamada'?`<div class="di"><label>Tipo</label><p>📞 Llamada telefónica</p></div>`:""}
@@ -2749,8 +2749,8 @@ function renderHist(f=""){
         ${v.firma?`<div style="margin-top:9px"><label style="font-size:.64rem;font-weight:700;text-transform:uppercase;letter-spacing:.8px;color:var(--soft)">Firma</label><br><img src="${v.firma}" style="max-width:100%;border-radius:7px;border:1px solid var(--bdr);margin-top:4px;max-height:120px;object-fit:contain"></div>`:""}
         <div style="margin-top:8px">
           ${!v._remote?`<button class="del-btn" onclick="askDelete(${v.id})">🗑️ Eliminar</button>`:""}
-          ${v._tipo!=='llamada'?`<button class="pdf-btn" onclick="generarPDF(getVisitaById('${v.id}'))">📄 Descargar PDF</button>`:""}
-          <button class="odoo-btn" onclick="abrirResumenOdoo(getVisitaById('${v.id}'))">📋 Resumen Odoo</button>
+          ${v._tipo!=='llamada'?`<button class="pdf-btn" onclick="generarPDF(_histLista[${_i}])">📄 Descargar PDF</button>`:""}
+          <button class="odoo-btn" onclick="abrirResumenOdoo(_histLista[${_i}])">📋 Resumen Odoo</button>
         </div>
       </div>
     </div>`).join("");
