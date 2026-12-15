@@ -341,6 +341,22 @@ tr:hover td{background:var(--pale)}
 .est-otro{background:#FEF9E7;color:#B7860B}
 .riesgo-off{color:#7A8791;font-style:italic;font-size:12px}
 
+/* ══ FILTRO POR DÍAS DE VENCIDO (mixto) ══ */
+.fv-wrap{display:none}
+.fv-wrap.on{display:block}
+.fv-lbl{font-size:.72rem;font-weight:700;color:var(--soft);text-transform:uppercase;letter-spacing:.8px;margin-bottom:6px}
+.fv-chips{display:flex;gap:6px;flex-wrap:wrap}
+.fv-chips .preset .n{opacity:.7;font-weight:500;margin-left:3px}
+.fv-list{margin-top:10px;border:1.5px solid var(--bdr);border-radius:10px;max-height:340px;overflow-y:auto;display:none}
+.fv-list.on{display:block}
+.fv-item{padding:9px 12px;border-bottom:1px solid var(--bg2);cursor:pointer;display:flex;justify-content:space-between;gap:10px;align-items:center}
+.fv-item:last-child{border-bottom:none}.fv-item:hover{background:var(--pale)}
+.fv-item .nm{font-weight:700;font-size:.85rem}.fv-item .mt{font-size:.72rem;color:var(--soft);margin-top:1px}
+.fv-item .am{font-weight:700;font-size:.84rem;color:var(--red);white-space:nowrap;text-align:right}
+.fv-head{padding:7px 12px;background:var(--pale);font-size:.74rem;color:var(--dk);font-weight:700;position:sticky;top:0}
+.fv-ver{background:rgba(255,255,255,.2);border:1px solid rgba(255,255,255,.4);color:#fff;border-radius:100px;padding:3px 10px;font-size:.72rem;font-weight:700;cursor:pointer;font-family:"DM Sans",sans-serif;display:none}
+.fv-ver.on{display:inline-block}
+
 /* ══ RESUMEN PARA ODOO ══ */
 .btn-odoo{width:100%;background:linear-gradient(135deg,#714B67,#8f5f83);color:#fff;border:none;border-radius:11px;padding:12px;font-size:.88rem;font-weight:700;cursor:pointer;font-family:"DM Sans",sans-serif;display:flex;align-items:center;justify-content:center;gap:7px;box-shadow:0 4px 16px rgba(113,75,103,.25);transition:opacity .2s;margin-top:6px}
 .btn-odoo:hover{opacity:.9}
@@ -434,6 +450,11 @@ tr:hover td{background:var(--pale)}
           <div class="sugbox" id="sugBox"></div>
         </div>
       </div>
+      <div class="fv-wrap" id="fvPres">
+        <div class="fv-lbl">Filtrar por días de vencido</div>
+        <div class="fv-chips" id="fvPresChips"></div>
+        <div class="fv-list" id="fvPresList"></div>
+      </div>
     </div>
   </div>
 
@@ -474,6 +495,7 @@ tr:hover td{background:var(--pale)}
       <div class="dh-right">
         <span class="badge-total" id="totalBadge"></span>
         <span class="badge-sel" id="selBadge"></span>
+        <button class="fv-ver" id="fvPresVer" onclick="fvVerTodas('pres')"></button>
       </div>
     </div>
     <div class="twrap">
@@ -754,6 +776,11 @@ tr:hover td{background:var(--pale)}
           <div class="sugbox" id="telSugBox"></div>
         </div>
       </div>
+      <div class="fv-wrap" id="fvTel">
+        <div class="fv-lbl">Filtrar por días de vencido</div>
+        <div class="fv-chips" id="fvTelChips"></div>
+        <div class="fv-list" id="fvTelList"></div>
+      </div>
     </div>
   </div>
 
@@ -790,6 +817,7 @@ tr:hover td{background:var(--pale)}
       <div class="dh-right">
         <span class="badge-total" id="telTotalBadge"></span>
         <span class="badge-sel" id="telSelBadge"></span>
+        <button class="fv-ver" id="fvTelVer" onclick="fvVerTodas('tel')"></button>
       </div>
     </div>
     <div class="twrap">
@@ -1508,7 +1536,7 @@ function cargarExcel(input){
           }
         });
       }
-      DB=Object.values(cm);
+      DB=Object.values(cm); setTimeout(actualizarFV,0);
       const nd=DB.filter(c=>c.documentos.length).length;
       const fh=new Date().toLocaleString("es-CL",{day:"2-digit",month:"2-digit",year:"numeric",hour:"2-digit",minute:"2-digit"});
       document.getElementById("bannerTxt").textContent=`✅ ${DB.length} clientes cargados`;
@@ -1532,7 +1560,7 @@ function posS(){
 function buscar(v){
   v=v.trim(); if(v.length<2){closeSug();resetC();return;}
   const q=v.toLowerCase().replace(/[.\-]/g,"");
-  sugData=DB.filter(c=>{
+  sugData=DB.filter(c=>pasaFV(c,'pres')).filter(c=>{
     const r=(c.rut||"").toLowerCase().replace(/[.\-]/g,"");
     const n=(c.nombre||"").toLowerCase();
     return r.startsWith(q)||r.includes(q)||n.includes(q);
@@ -1581,10 +1609,11 @@ function mostrarFicha(c){
 /* ── DEUDA CON CHECKBOXES ── */
 function mostrarDeuda(c){
   const card=document.getElementById("deudaCard");
-  const docs=(c.documentos||[]).filter(d=>d.monto>0);
+  const docsAll=(c.documentos||[]).filter(d=>d.monto>0);
+  const docs=docsFV(docsAll,'pres');
   if(!docs.length){card.classList.remove("on");facturasSeleccionadas=[];return;}
   const total=docs.reduce((s,d)=>s+d.monto,0);
-  document.getElementById("totalBadge").textContent="Total: $"+total.toLocaleString("es-CL");
+  document.getElementById("totalBadge").textContent=fvLabelTotal('pres',docs.length,docsAll.length)+"$"+total.toLocaleString("es-CL");
   document.getElementById("deudaBody").innerHTML=docs.map((d,i)=>{
     const cls=d.dias>365?"d-red":d.dias>180?"d-ora":d.dias>30?"d-yel":"d-ok";
     const dt=d.dias>0?d.dias+"d venc.":d.dias===0?"Hoy":"Por vencer";
@@ -2665,6 +2694,7 @@ function showTab(t){
   if(tabs[tabMap[t]]) tabs[tabMap[t]].classList.add("active");
   if(t==="historial"){ if(navigator.onLine) cargarHistorial(); else renderHist(); }
   if(t==="dashboard"){ cargarDashboard(); }
+  if(t==="nueva"||t==="llamadas"){ actualizarFV(); }
   if(t==="admin"){ cargarUsuarios(); cargarSesiones(); }
   if(t==="llamadas"){
     refrescarPanelTel();
@@ -2839,7 +2869,7 @@ function posSTel(){
 function buscarTel(v){
   v=v.trim(); if(v.length<2){closeSugTel();resetCTel();return;}
   const q=v.toLowerCase().replace(/[.\-]/g,'');
-  sugTel=baseTel().filter(c=>{
+  sugTel=baseTel().filter(c=>pasaFV(c,'tel')).filter(c=>{
     const r=(c.rut||'').toLowerCase().replace(/[.\-]/g,'');
     const n=(c.nombre||'').toLowerCase();
     return r.startsWith(q)||r.includes(q)||n.includes(q);
@@ -2881,10 +2911,11 @@ function mostrarFichaTel(c){
 }
 function mostrarDeudaTel(c){
   const card=document.getElementById('telDeudaCard');
-  const docs=(c.documentos||[]).filter(d=>d.monto>0);
+  const docsAll=(c.documentos||[]).filter(d=>d.monto>0);
+  const docs=docsFV(docsAll,'tel');
   if(!docs.length){card.classList.remove('on');factSelTel=[];return;}
   const total=docs.reduce((s,d)=>s+d.monto,0);
-  document.getElementById('telTotalBadge').textContent='Total: $'+total.toLocaleString('es-CL');
+  document.getElementById('telTotalBadge').textContent=fvLabelTotal('tel',docs.length,docsAll.length)+'$'+total.toLocaleString('es-CL');
   document.getElementById('telDeudaBody').innerHTML=docs.map((d,i)=>{
     const cls=d.dias>365?'d-red':d.dias>180?'d-ora':d.dias>30?'d-yel':'d-ok';
     const dt=d.dias>0?d.dias+'d venc.':d.dias===0?'Hoy':'Por vencer';
@@ -3325,6 +3356,139 @@ function resumenOdooLlamadaForm(){
     comentarios:document.getElementById('telComentarios').value
   });
 }
+</script>
+<script>
+/* ════════════════════════════════════════
+   FILTRO POR DÍAS DE VENCIDO — solo rol MIXTO
+   Rangos: 11-30 · 31-60 · 61-90 · 91-180 · más de 180 días
+   Filtra la lista de clientes, el buscador y la tabla de facturas.
+════════════════════════════════════════ */
+const FV_RANGOS = {
+  r1:{min:11, max:30,       txt:'11-30 días'},
+  r2:{min:31, max:60,       txt:'31-60 días'},
+  r3:{min:61, max:90,       txt:'61-90 días'},
+  r4:{min:91, max:180,      txt:'91-180 días'},
+  r5:{min:181,max:Infinity, txt:'Más de 180 días'}
+};
+const FV = {pres:null, tel:null};          // rango activo por panel
+const FVtodas = {pres:false, tel:false};   // "ver todas" las facturas del cliente abierto
+const FV_IDS = {
+  pres:{wrap:'fvPres', chips:'fvPresChips', list:'fvPresList', ver:'fvPresVer', rut:'rutS'},
+  tel: {wrap:'fvTel',  chips:'fvTelChips',  list:'fvTelList',  ver:'fvTelVer',  rut:'telRutS'}
+};
+
+function fvBase(p){ return p==='tel' ? baseTel() : DB; }
+function enRango(d, r){ const n=Number(d.dias)||0; return n>=r.min && n<=r.max; }
+function docsEnRango(c, r){ return (c.documentos||[]).filter(d=>d.monto>0 && enRango(d,r)); }
+
+/* Cliente pasa el filtro si tiene al menos 1 factura en el rango */
+function pasaFV(c, p){
+  if(!_esMixto || !FV[p]) return true;
+  return docsEnRango(c, FV_RANGOS[FV[p]]).length > 0;
+}
+/* Facturas a mostrar en la tabla (si el filtro deja 0, muestra todas) */
+function docsFV(docs, p){
+  if(!_esMixto || !FV[p] || FVtodas[p]) return docs;
+  const r = FV_RANGOS[FV[p]];
+  const f = docs.filter(d=>enRango(d,r));
+  return f.length ? f : docs;
+}
+function fvLabelTotal(p, n, nAll){
+  const btn = document.getElementById(FV_IDS[p].ver);
+  const activo = _esMixto && FV[p];
+  if(btn){
+    if(activo && (n<nAll || FVtodas[p])){
+      btn.textContent = FVtodas[p] ? `Solo ${FV_RANGOS[FV[p]].txt}` : `Ver todas (${nAll})`;
+      btn.classList.add('on');
+    } else btn.classList.remove('on');
+  }
+  if(activo && !FVtodas[p] && n<nAll) return `Total ${FV_RANGOS[FV[p]].txt} (${n} de ${nAll}): `;
+  return 'Total: ';
+}
+function fvVerTodas(p){
+  FVtodas[p] = !FVtodas[p];
+  if(p==='pres' && CA) mostrarDeuda(CA);
+  if(p==='tel' && CATel) mostrarDeudaTel(CATel);
+}
+
+/* Muestra/oculta el filtro según rol y base cargada; repinta los chips */
+function actualizarFV(){
+  ['pres','tel'].forEach(p=>{
+    const w = document.getElementById(FV_IDS[p].wrap);
+    if(!w) return;
+    const base = fvBase(p);
+    if(!_esMixto || !base.length){ w.classList.remove('on'); return; }
+    w.classList.add('on');
+    pintarChipsFV(p);
+    if(FV[p] && document.getElementById(FV_IDS[p].list).classList.contains('on')) pintarListaFV(p);
+  });
+}
+
+function pintarChipsFV(p){
+  const base = fvBase(p);
+  const cnt = k => base.filter(c=>docsEnRango(c,FV_RANGOS[k]).length).length;
+  const chip = (k,txt,n) => `<button class="preset ${FV[p]===k||(!k&&!FV[p])?'on':''}" onclick="selFV('${p}',${k?`'${k}'`:'null'})">${txt}${n!==undefined?`<span class="n">(${n})</span>`:''}</button>`;
+  document.getElementById(FV_IDS[p].chips).innerHTML =
+    chip(null,'Todos') + Object.keys(FV_RANGOS).map(k=>chip(k,FV_RANGOS[k].txt,cnt(k))).join('');
+}
+
+function selFV(p, k){
+  const list = document.getElementById(FV_IDS[p].list);
+  // tocar el rango ya activo con la lista oculta → vuelve a mostrar la lista
+  if(k && FV[p]===k && !list.classList.contains('on')){ pintarListaFV(p); return; }
+  FV[p] = (FV[p]===k) ? null : k;
+  FVtodas[p] = false;
+  pintarChipsFV(p);
+  if(FV[p]) pintarListaFV(p); else { list.classList.remove('on'); list.innerHTML=''; }
+  // refrescar tabla del cliente abierto
+  if(p==='pres' && CA) mostrarDeuda(CA);
+  if(p==='tel' && CATel) mostrarDeudaTel(CATel);
+}
+
+let _fvLista = {pres:[], tel:[]};
+function pintarListaFV(p){
+  const list = document.getElementById(FV_IDS[p].list);
+  const r = FV_RANGOS[FV[p]];
+  const clp = n => '$'+Math.round(n||0).toLocaleString('es-CL');
+  const items = fvBase(p).map(c=>{
+    const ds = docsEnRango(c,r);
+    return {c, n:ds.length, monto:ds.reduce((s,d)=>s+d.monto,0), max:Math.max(0,...ds.map(d=>Number(d.dias)||0))};
+  }).filter(x=>x.n).sort((a,b)=>b.monto-a.monto);
+  _fvLista[p] = items.map(x=>x.c);
+  const tot = items.reduce((s,x)=>s+x.monto,0);
+  if(!items.length){
+    list.innerHTML = `<div class="si-empty">Sin clientes con facturas de ${r.txt}</div>`;
+  } else {
+    list.innerHTML = `<div class="fv-head">${items.length} cliente${items.length>1?'s':''} · ${r.txt} · ${clp(tot)}</div>` +
+      items.map((x,i)=>`<div class="fv-item" onclick="abrirFV('${p}',${i})">
+        <div><div class="nm">${x.c.nombre||x.c.rut}${badgeProt(x.c.rut)}</div>
+        <div class="mt">${x.c.rut||''}${x.c.ciudad?' · '+x.c.ciudad:''} · ${x.n} factura${x.n>1?'s':''} · máx. ${x.max} días</div></div>
+        <div class="am">${clp(x.monto)}</div></div>`).join('');
+  }
+  list.classList.add('on');
+}
+
+function abrirFV(p, i){
+  const c = _fvLista[p][i]; if(!c) return;
+  FVtodas[p] = false;
+  document.getElementById(FV_IDS[p].list).classList.remove('on');
+  if(p==='pres'){ sugData=[c]; selC(0); document.getElementById('ficha').scrollIntoView({behavior:'smooth',block:'start'}); }
+  else          { sugTel=[c]; selCTel(0); document.getElementById('telFicha').scrollIntoView({behavior:'smooth',block:'start'}); }
+  showToast(`Toca de nuevo "${FV_RANGOS[FV[p]].txt}" para volver a la lista`);
+}
+
+/* Repintar el filtro cuando cambia la base o el rol */
+(function(){
+  const envolver = (nombre) => {
+    const orig = window[nombre]; if(typeof orig!=='function') return;
+    window[nombre] = function(){
+      const r = orig.apply(this, arguments);
+      if(r && typeof r.then==='function') return r.then(v=>{ actualizarFV(); return v; });
+      actualizarFV(); return r;
+    };
+  };
+  ['cargarDesdeSheets','cargarDesdeCache','cargarTelefonica','cargarTelCache','mostrarApp','refrescarPanelTel'].forEach(envolver);
+})();
 </script>
 </body>
 </html>
