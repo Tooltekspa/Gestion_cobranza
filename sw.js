@@ -2,7 +2,7 @@
    SERVICE WORKER — Cobranza Tooltek v2
 ══════════════════════════════════════════════════ */
 
-const CACHE  = 'cobranza-v6';
+const CACHE  = 'cobranza-v7';
 const ASSETS = [
   '/Gestion_cobranza/',
   '/Gestion_cobranza/index.html',
