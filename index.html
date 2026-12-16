@@ -27,6 +27,9 @@ header{background:linear-gradient(135deg,var(--dk),var(--md));color:#fff;padding
 .tabs{background:var(--dk);display:flex;padding:0 20px;border-top:1px solid rgba(255,255,255,.1)}
 .tab{padding:10px 16px;color:rgba(255,255,255,.45);font-size:.82rem;font-weight:500;cursor:pointer;border-bottom:3px solid transparent;transition:all .2s;user-select:none}
 .tab.active{color:#fff;border-bottom-color:#fff}
+.tabs{overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}.tabs::-webkit-scrollbar{display:none}
+.tab{white-space:nowrap;flex:none}
+@media(max-width:600px){.tabs{padding:0 6px}.tab{padding:10px 11px}}
 main{padding:16px 14px;max-width:860px;margin:0 auto}
 .panel{display:none}.panel.active{display:block}
 
@@ -426,6 +429,7 @@ tr:hover td{background:var(--pale)}
   <div class="tab" onclick="showTab('historial')">📋 Historial <span class="pending-badge" id="pendingBadge">0</span></div>
   <div class="tab" id="tabDashboard" onclick="showTab('dashboard')">📊 Dashboard</div>
   <div class="tab" id="tabLlamadas" onclick="showTab('llamadas')" style="display:none">📞 Llamadas</div>
+  <div class="tab" id="tabCorreos" onclick="showTab('correos')" style="display:none">✉️ Correos</div>
   <div class="tab" id="tabAdmin" onclick="showTab('admin')" style="display:none">🔧 Admin</div>
 </div>
 
@@ -643,15 +647,16 @@ tr:hover td{background:var(--pale)}
       <div class="field"><label>Realizado por</label><select id="hfUsuario" onchange="filtrar()"></select></div>
       <div class="field"><label>Tipo</label>
         <select id="hfTipo" onchange="filtrar()">
-          <option value="">Visitas y llamadas</option>
+          <option value="">Todas las gestiones</option>
           <option value="visita">Solo visitas</option>
           <option value="llamada">Solo llamadas</option>
+          <option value="correo">Solo correos</option>
         </select>
       </div>
     </div>
     <div style="overflow-x:auto">
       <table class="hu-table">
-        <thead><tr><th>Usuario</th><th class="td-r">Visitas</th><th class="td-r">Llamadas</th><th class="td-r">Pagos</th><th class="td-r">Recaudado</th><th class="td-r">Promesas</th><th class="td-r">Comprometido</th><th>Última gestión</th></tr></thead>
+        <thead><tr><th>Usuario</th><th class="td-r">Visitas</th><th class="td-r">Llamadas</th><th class="td-r">Correos</th><th class="td-r">Pagos</th><th class="td-r">Recaudado</th><th class="td-r">Promesas</th><th class="td-r">Comprometido</th><th>Última gestión</th></tr></thead>
         <tbody id="huBody"></tbody>
       </table>
     </div>
@@ -697,7 +702,7 @@ tr:hover td{background:var(--pale)}
     <div class="kpi">
       <div class="kl">📋 Gestiones</div>
       <div class="kn" id="kpiGestiones">0</div>
-      <div class="ks">visitas + llamadas en el rango</div>
+      <div class="ks">visitas, llamadas y correos en el rango</div>
     </div>
     <div class="kpi k-purple">
       <div class="kl">📊 Recuperado del total</div>
@@ -903,6 +908,74 @@ tr:hover td{background:var(--pale)}
   <input type="hidden" id="telCNombre"><input type="hidden" id="telCRut">
   <button class="btn-save" onclick="guardarLlamadaApp()">📞 Registrar Llamada</button>
   <button class="btn-odoo" onclick="resumenOdooLlamadaForm()">📋 Copiar resumen para Odoo</button>
+  <button class="btn-exp" onclick="syncManual()" style="background:var(--dk);width:100%;justify-content:center;margin-top:8px;padding:11px">☁️ Sincronizar mis registros</button>
+</div>
+
+<!-- ══════════ GESTIÓN POR CORREO ══════════ -->
+<div class="panel" id="panel-correos">
+  <div class="db-bar">
+    <div class="dot err" id="coDot"></div>
+    <span id="coDbTxt">Sin base de clientes cargada</span>
+  </div>
+
+  <div class="no-db" id="coNoDB">
+    <div class="ic">✉️</div>
+    <p>Carga la base de clientes para registrar los correos enviados</p>
+    <button class="btn-load2" onclick="cargarBaseCorreos()">☁️ Cargar base de clientes</button>
+  </div>
+
+  <div class="card" id="coSearchCard" style="display:none">
+    <div class="ctitle">🔍 Buscar Cliente por RUT o Nombre</div>
+    <div class="cbody">
+      <div class="field">
+        <label>RUT o Nombre *</label>
+        <div class="swrap">
+          <input type="text" id="coRutS" placeholder="Buscar cliente..." autocomplete="off"
+            oninput="buscarCo(this.value)" onblur="setTimeout(closeSugCo,220)">
+          <div class="sugbox" id="coSugBox"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="ficha" id="coFicha">
+    <span class="f-rut" id="coFRut"></span>
+    <div class="f-name" id="coFName"></div>
+    <div class="f-grid">
+      <div class="f-item"><label>Correo electrónico</label><p id="coFEmail">—</p></div>
+      <div class="f-item"><label>Teléfono</label><p id="coFTel">—</p></div>
+      <div class="f-item"><label>Ciudad</label><p id="coFCiu">—</p></div>
+      <div class="f-item"><label>Vendedor</label><p id="coFVen">—</p></div>
+      <div class="f-item"><label>Total adeudado</label><p id="coFTot">—</p></div>
+      <div class="f-item"><label>Correos ya enviados</label><p id="coFPrev">—</p></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="ctitle">✉️ Registro del Correo</div>
+    <div class="cbody">
+      <div class="r2">
+        <div class="field"><label>Fecha de envío *</label><input type="date" id="coFecha"></div>
+        <div class="field"><label>N° de correo *</label>
+          <select id="coNumero">
+            <option value="">Seleccionar...</option>
+            <option value="1">Primer correo</option><option value="2">Segundo correo</option>
+            <option value="3">Tercer correo</option><option value="4">Cuarto correo</option>
+            <option value="5">Quinto correo</option><option value="6">Sexto correo</option>
+            <option value="7">Séptimo correo</option><option value="8">Octavo correo</option>
+            <option value="9">Noveno correo</option><option value="10">Décimo correo</option>
+          </select>
+        </div>
+      </div>
+      <div class="field"><label>Detalle del correo *</label>
+        <textarea id="coDetalle" placeholder="Asunto, qué se informó o solicitó, facturas mencionadas, respuesta del cliente..."></textarea>
+      </div>
+    </div>
+  </div>
+
+  <input type="hidden" id="coCNombre"><input type="hidden" id="coCRut">
+  <button class="btn-save" onclick="guardarCorreoApp()">✉️ Registrar Correo</button>
+  <button class="btn-odoo" onclick="resumenOdooCorreoForm()">📋 Copiar resumen para Odoo</button>
   <button class="btn-exp" onclick="syncManual()" style="background:var(--dk);width:100%;justify-content:center;margin-top:8px;padding:11px">☁️ Sincronizar mis registros</button>
 </div>
 
@@ -1550,7 +1623,7 @@ function showTab(t){
   document.querySelectorAll(".tab").forEach(x=>x.classList.remove("active"));
   document.getElementById("panel-"+t).classList.add("active");
   // Activar tab correcto según nombre
-  const tabMap = {nueva:0, historial:1, dashboard:2, llamadas:3, admin:4};
+  const tabMap = {nueva:0, historial:1, dashboard:2, llamadas:3, correos:4, admin:5};
   const tabs = document.querySelectorAll(".tab");
   if(tabs[tabMap[t]]) tabs[tabMap[t]].classList.add("active");
   if(t==="historial") renderHist();
@@ -2673,6 +2746,8 @@ function mostrarApp(nombre, rol) {
   if (tabAdmin) tabAdmin.style.display = _esAdmin ? 'block' : 'none';
   const tabLlam = document.getElementById('tabLlamadas');
   if (tabLlam) tabLlam.style.display = puedeTel ? 'block' : 'none';
+  const tabCo = document.getElementById('tabCorreos');
+  if (tabCo) tabCo.style.display = 'block';          // todos los perfiles registran correos
   // Mixto: si no hay base en memoria, recuperar la caché offline de la base presencial
   if (_esMixto && !DB.length) { try { cargarDesdeCache(); } catch(e){} }
   refrescarPanelTel();
@@ -2754,12 +2829,13 @@ function showTab(t){
   document.querySelectorAll(".panel").forEach(p=>p.classList.remove("active"));
   document.querySelectorAll(".tab").forEach(x=>x.classList.remove("active"));
   document.getElementById("panel-"+t).classList.add("active");
-  const tabMap = {nueva:0, historial:1, dashboard:2, llamadas:3, admin:4};
+  const tabMap = {nueva:0, historial:1, dashboard:2, llamadas:3, correos:4, admin:5};
   const tabs = document.querySelectorAll(".tab");
   if(tabs[tabMap[t]]) tabs[tabMap[t]].classList.add("active");
   if(t==="historial"){ if(navigator.onLine) cargarHistorial(); else renderHist(); }
   if(t==="dashboard"){ cargarDashboard(); }
   if(t==="nueva"||t==="llamadas"){ actualizarFV(); }
+  if(t==="correos"){ refrescarPanelCo(); }
   if(t==="admin"){ cargarUsuarios(); cargarSesiones(); }
   if(t==="llamadas"){
     refrescarPanelTel();
@@ -2773,13 +2849,17 @@ function showTab(t){
 async function cargarHistorial(){
   if(!navigator.onLine){ renderHist(); return; }
   try{
-    const [rR, rL] = await Promise.all([
+    const [rR, rL, rCo] = await Promise.all([
       fetch(`${CONFIG.GAS_URL}?action=registros&token=${encodeURIComponent(_token)}&t=${Date.now()}`).then(r=>r.json()),
-      fetch(`${CONFIG.GAS_URL}?action=llamadas&token=${encodeURIComponent(_token)}&t=${Date.now()}`).then(r=>r.json())
+      fetch(`${CONFIG.GAS_URL}?action=llamadas&token=${encodeURIComponent(_token)}&t=${Date.now()}`).then(r=>r.json()),
+      fetch(`${CONFIG.GAS_URL}?action=correos&token=${encodeURIComponent(_token)}&t=${Date.now()}`).then(r=>r.json()).catch(()=>({ok:false}))
     ]);
     const visitasR  = (rR.ok ? rR.data.registros : []) || [];
     const llamadasR = (rL.ok ? rL.data.llamadas  : []) || [];
-    const serverArr = [...visitasR, ...llamadasR];
+    const correosR  = (rCo && rCo.ok ? rCo.data.correos : []) || [];
+    // correos aún sin sincronizar (cola local) también se muestran
+    const correosPend = getCorreosPend().map(c=>({...c, _tipo:'correo', _remote:true, _pend:true}));
+    const serverArr = [...visitasR, ...llamadasR, ...correosR, ...correosPend.filter(c=>!correosR.some(x=>String(x.id)===String(c.id)))];
     const localIds  = new Set(visitas.map(v=>String(v.id)));
     const serverOnly = serverArr.filter(x=>!localIds.has(String(x.id)));
     // locales primero (conservan foto/firma), luego los que solo están en el servidor
@@ -2824,9 +2904,9 @@ function renderHist(f=""){
   cnt.innerHTML=(window._histLista=lista).map((v0,_i)=>{ const v=escRegistro(v0); return `
     <div class="vc ${vc2[v.resultado]||""}">
       <div class="vh" onclick="toggleV('h${_i}')">
-        <div><div class="vn2">${v._tipo==='llamada'?'📞 ':''}${v.cliente}</div>
+        <div><div class="vn2">${v._tipo==='llamada'?'📞 ':v._tipo==='correo'?'✉️ ':''}${v.cliente}</div>
         <div class="vm">${v.rut?v.rut+" · ":""}${excelDateToStr(v.fecha)}${v.hora?" · "+fmtHora(v.hora):""}${_esAdmin?`<span class="hu-quien">👤 ${esc(quienRegistro(v0))}</span>`:(v.cobrador?" · "+v.cobrador:"")}</div></div>
-        <span class="bdg ${bc[v.resultado]||"bo"}">${v.resultado}</span>
+        <span class="bdg ${bc[v.resultado]||(v._tipo==='correo'?'br':'bo')}">${v.resultado}${v._pend?' · pendiente':''}</span>
       </div>
       <div class="vb" id="vb-h${_i}">
         <div class="dg">
@@ -2845,12 +2925,12 @@ function renderHist(f=""){
           ${v.proximaVisita?`<div class="di"><label>${v._tipo==='llamada'?'Próx. Llamada':'Próx. Visita'}</label><p>${excelDateToStr(v.proximaVisita)}</p></div>`:""}
           ${v.geo?`<div class="di"><label>Ubicación</label><p><a href="https://maps.google.com/?q=${v.geo}" target="_blank" style="color:var(--md)">📍 Ver en mapa</a></p></div>`:""}
         </div>
-        ${v.comentarios?`<div style="margin-top:9px"><label style="font-size:.64rem;font-weight:700;text-transform:uppercase;letter-spacing:.8px;color:var(--soft)">Observaciones</label><p style="font-size:.82rem;margin-top:2px">${v.comentarios}</p></div>`:""}
+        ${v.comentarios?`<div style="margin-top:9px"><label style="font-size:.64rem;font-weight:700;text-transform:uppercase;letter-spacing:.8px;color:var(--soft)">${v._tipo==='correo'?'Detalle del correo':'Observaciones'}</label><p style="font-size:.82rem;margin-top:2px">${v.comentarios}</p></div>`:""}
         ${v.foto?`<div style="margin-top:9px"><label style="font-size:.64rem;font-weight:700;text-transform:uppercase;letter-spacing:.8px;color:var(--soft)">Foto</label><br><img src="${v.foto}" style="max-width:100%;border-radius:7px;border:1px solid var(--bdr);margin-top:4px;max-height:170px;object-fit:contain"></div>`:""}
         ${v.firma?`<div style="margin-top:9px"><label style="font-size:.64rem;font-weight:700;text-transform:uppercase;letter-spacing:.8px;color:var(--soft)">Firma</label><br><img src="${v.firma}" style="max-width:100%;border-radius:7px;border:1px solid var(--bdr);margin-top:4px;max-height:120px;object-fit:contain"></div>`:""}
         <div style="margin-top:8px">
           ${!v._remote?`<button class="del-btn" onclick="askDelete(${v.id})">🗑️ Eliminar</button>`:""}
-          ${v._tipo!=='llamada'?`<button class="pdf-btn" onclick="generarPDF(_histLista[${_i}])">📄 Descargar PDF</button>`:""}
+          ${(v._tipo!=='llamada'&&v._tipo!=='correo')?`<button class="pdf-btn" onclick="generarPDF(_histLista[${_i}])">📄 Descargar PDF</button>`:""}
           <button class="odoo-btn" onclick="abrirResumenOdoo(_histLista[${_i}])">📋 Resumen Odoo</button>
         </div>
       </div>
@@ -2877,7 +2957,8 @@ async function syncManual() {
   if (!CONFIG.GAS_URL || CONFIG.GAS_URL.includes('PEGA_AQUI')) { showToast('⚠️ Configura la URL del Apps Script', 'err'); return; }
   const pendientesV = visitas.filter(v => !v.synced);
   const pendientesL = getLlamadasPend();
-  if (!pendientesV.length && !pendientesL.length) { showToast('✅ Todo está sincronizado', 'ok'); return; }
+  const pendientesC = getCorreosPend();
+  if (!pendientesV.length && !pendientesL.length && !pendientesC.length) { showToast('✅ Todo está sincronizado', 'ok'); return; }
   const bar = document.getElementById('syncBar'), txt = document.getElementById('syncBarTxt');
   if (bar) bar.className = 'sync-bar show syncing';
   let okV = 0;
@@ -2891,8 +2972,9 @@ async function syncManual() {
   }
   if (txt) txt.textContent = '⏳ Sincronizando llamadas...';
   const okL = await syncLlamadas();
-  if (bar) { bar.className = 'sync-bar show synced'; if (txt) txt.textContent = `✅ ${okV} visita(s) y ${okL} llamada(s) sincronizadas`; }
-  showToast(`☁️ ${okV} visita(s) · ${okL} llamada(s) enviadas a Sheets`, 'ok');
+  const okC = await syncCorreos();
+  if (bar) { bar.className = 'sync-bar show synced'; if (txt) txt.textContent = `✅ ${okV} visita(s), ${okL} llamada(s) y ${okC} correo(s) sincronizados`; }
+  showToast(`☁️ ${okV} visita(s) · ${okL} llamada(s) · ${okC} correo(s) enviados a Sheets`, 'ok');
   setTimeout(() => { if (bar) bar.className = 'sync-bar'; }, 4500);
   cargarHistorial();
 }
@@ -3161,16 +3243,18 @@ async function cargarDashboard(forzar=false){
     const pide=[
       fetch(`${CONFIG.GAS_URL}?action=registros&scope=todos&token=${encodeURIComponent(_token)}&t=${Date.now()}`).then(r=>r.json()).catch(()=>({ok:false})),
       fetch(`${CONFIG.GAS_URL}?action=llamadas&scope=todos&token=${encodeURIComponent(_token)}&t=${Date.now()}`).then(r=>r.json()).catch(()=>({ok:false})),
-      fetch(`${CONFIG.GAS_URL}?action=clientes&t=${Date.now()}&token=${encodeURIComponent(_token)}`).then(r=>r.json()).catch(()=>({ok:false}))
+      fetch(`${CONFIG.GAS_URL}?action=clientes&t=${Date.now()}&token=${encodeURIComponent(_token)}`).then(r=>r.json()).catch(()=>({ok:false})),
+      fetch(`${CONFIG.GAS_URL}?action=correos&token=${encodeURIComponent(_token)}&t=${Date.now()}`).then(r=>r.json()).catch(()=>({ok:false}))
     ];
     // Mixto usa la misma base presencial (action=clientes) → no se suma otra vez la cartera telefónica
     if(rol==='telefonica'){
       pide.push(fetch(`${CONFIG.GAS_URL}?action=clientes_telefonica&token=${encodeURIComponent(_token)}&t=${Date.now()}`).then(r=>r.json()).catch(()=>({ok:false})));
     }
-    const [rR,rL,rC,rT]=await Promise.all(pide);
+    const [rR,rL,rC,rCo,rT]=await Promise.all(pide);
     const visitasR =(rR&&rR.ok ? rR.data.registros : [])||[];
     const llamadasR=(rL&&rL.ok ? rL.data.llamadas  : [])||[];
-    const serverArr=[...visitasR,...llamadasR];
+    const correosR=(rCo&&rCo.ok ? rCo.data.correos : [])||[];
+    const serverArr=[...visitasR,...llamadasR,...correosR];
     const localIds=new Set(visitas.map(v=>String(v.id)));
     _dashRegistros=[...visitas,...serverArr.filter(x=>!localIds.has(String(x.id)))];
     // Deuda vigente de la(s) cartera(s) para el % recuperado
@@ -3283,6 +3367,7 @@ document.addEventListener('DOMContentLoaded', ()=>{
   const f=document.getElementById('telFecha'); if(f&&!f.value) f.value=n.toISOString().split('T')[0];
   const h=document.getElementById('telHora'); if(h&&!h.value) h.value=n.toTimeString().slice(0,5);
   setTimeout(syncLlamadas, 2500);
+  setTimeout(()=>{ if(typeof syncCorreos==='function') syncCorreos(); }, 3500);
 });
 </script>
 <script>
@@ -3297,6 +3382,7 @@ function _escH(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</
 
 function construirResumenOdoo(v){
   const esLl = v._tipo==='llamada' || v.tipo==='llamada';
+  const esCo = v._tipo==='correo' || v.tipo==='correo';
   const clp  = n => '$' + Math.round(Number(n)||0).toLocaleString('es-CL');
   const fF   = d => d ? (excelDateToStr(d)||d) : '';
   const fecha = fF(v.fecha) || '—';
@@ -3305,13 +3391,13 @@ function construirResumenOdoo(v){
   const lblMonto = res==='Pago realizado' ? 'Monto pagado'
                  : (res==='Promesa de pago' || esLl) ? 'Monto comprometido' : 'Monto';
 
-  const titulo = `${esLl?'📞 LLAMADA':'📍 VISITA'} DE COBRANZA — ${fecha}${hora?' '+hora:''}`;
+  const titulo = `${esCo?'✉️ CORREO':esLl?'📞 LLAMADA':'📍 VISITA'} DE COBRANZA — ${fecha}${hora?' '+hora:''}`;
   const filas = [];
   const add = (l,val) => { if(val!==undefined && val!==null && String(val).trim()!=='') filas.push([l,String(val)]); };
 
   add('Cliente', (v.cliente||'—') + (v.rut ? ` (RUT ${v.rut})` : ''));
   add('Gestionado por', v._usuario || (typeof _usuario!=='undefined'?_usuario:''));
-  if(!esLl){
+  if(!esLl && !esCo){
     add('Recibe', [v.cobrador, v.cargo].filter(Boolean).join(' · '));
     add('Motivo', v.motivo);
   }
@@ -3330,15 +3416,15 @@ function construirResumenOdoo(v){
   };
   if(!facts.length && v._facturas) add('Facturas', v._facturas);
 
-  const geo = !esLl ? v.geo : '';
-  const evid = !esLl ? [ (v.foto||v.tiene_foto)?'foto':'', (v.firma||v.tiene_firma)?'firma':'' ].filter(Boolean).join(' y ') : '';
+  const geo = (!esLl && !esCo) ? v.geo : '';
+  const evid = (!esLl && !esCo) ? [ (v.foto||v.tiene_foto)?'foto':'', (v.firma||v.tiene_firma)?'firma':'' ].filter(Boolean).join(' y ') : '';
 
   // ── Texto plano ──
   let t = titulo + '\n\n' + filas.map(([l,x])=>`${l}: ${x}`).join('\n');
   if(facts.length){
     t += `\n\nFacturas gestionadas (${facts.length} · ${clp(totFact)}):\n` + facts.map(f=>'  • '+lineaFact(f)).join('\n');
   }
-  if(v.comentarios) t += `\n\nObservaciones:\n${v.comentarios}`;
+  if(v.comentarios) t += `\n\n${esCo?'Detalle del correo':'Observaciones'}:\n${v.comentarios}`;
   if(geo)  t += `\n\nUbicación GPS: ${geo}`;
   if(evid) t += `\nEvidencia registrada en app: ${evid}`;
   t += `\n\n— Registrado desde App Cobranza Tooltek`;
@@ -3348,7 +3434,7 @@ function construirResumenOdoo(v){
   if(facts.length){
     h += `<p><b>Facturas gestionadas (${facts.length} · ${clp(totFact)}):</b></p><ul>` + facts.map(f=>`<li>${_escH(lineaFact(f))}</li>`).join('') + '</ul>';
   }
-  if(v.comentarios) h += `<p><b>Observaciones:</b><br>${_escH(v.comentarios).replace(/\n/g,'<br>')}</p>`;
+  if(v.comentarios) h += `<p><b>${esCo?'Detalle del correo':'Observaciones'}:</b><br>${_escH(v.comentarios).replace(/\n/g,'<br>')}</p>`;
   if(geo || evid){
     h += '<p>';
     if(geo)  h += `<b>Ubicación GPS:</b> <a href="https://maps.google.com/?q=${encodeURIComponent(geo)}">${_escH(geo)}</a>`;
@@ -3603,7 +3689,10 @@ const MESES_ES=['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto
 let _hfIniciado=false;
 
 function quienRegistro(v){ return String(v._usuario || (!v._remote ? (_usuario||'') : '') || 'Sin usuario').trim(); }
-function tipoRegistro(v){ return (v._tipo==='llamada'||v.tipo==='llamada') ? 'llamada' : 'visita'; }
+function tipoRegistro(v){
+  if(v._tipo==='correo'||v.tipo==='correo') return 'correo';
+  return (v._tipo==='llamada'||v.tipo==='llamada') ? 'llamada' : 'visita';
+}
 function mesRegistro(v){ const k=fechaKey(v); return k ? k.slice(0,7) : ''; }
 function etiquetaMes(m){ if(!m) return 'Sin fecha'; const [y,mm]=m.split('-'); return `${MESES_ES[+mm-1]} ${y}`; }
 
@@ -3642,27 +3731,27 @@ function pintarResumenUsuarios(regs, usuSel){
   const g={};
   regs.forEach(v=>{
     const u=quienRegistro(v);
-    if(!g[u]) g[u]={vis:0,lla:0,pagos:0,rec:0,prom:0,comp:0,ult:''};
+    if(!g[u]) g[u]={vis:0,lla:0,cor:0,pagos:0,rec:0,prom:0,comp:0,ult:''};
     const x=g[u], m=parseMontoNum(v.montoPagado), k=fechaKey(v);
-    tipoRegistro(v)==='llamada' ? x.lla++ : x.vis++;
+    const tp=tipoRegistro(v); if(tp==='llamada') x.lla++; else if(tp==='correo') x.cor++; else x.vis++;
     if(v.resultado==='Pago realizado'){ x.pagos++; x.rec+=m; }
     else if(v.resultado==='Promesa de pago'){ x.prom++; x.comp+=m; }
     if(k && k>x.ult) x.ult=k;
   });
   const fmt=n=>'$'+Math.round(n||0).toLocaleString('es-CL');
-  const filas=Object.entries(g).sort((a,b)=>(b[1].vis+b[1].lla)-(a[1].vis+a[1].lla));
+  const filas=Object.entries(g).sort((a,b)=>(b[1].vis+b[1].lla+b[1].cor)-(a[1].vis+a[1].lla+a[1].cor));
   const tb=document.getElementById('huBody');
-  if(!filas.length){ tb.innerHTML='<tr><td colspan="8" style="text-align:center;padding:14px;color:var(--soft)">Sin gestiones en el período</td></tr>'; return; }
-  const T={vis:0,lla:0,pagos:0,rec:0,prom:0,comp:0};
+  if(!filas.length){ tb.innerHTML='<tr><td colspan="9" style="text-align:center;padding:14px;color:var(--soft)">Sin gestiones en el período</td></tr>'; return; }
+  const T={vis:0,lla:0,cor:0,pagos:0,rec:0,prom:0,comp:0};
   tb.innerHTML=filas.map(([u,x])=>{
     Object.keys(T).forEach(k=>T[k]+=x[k]);
     const ult=x.ult?`${x.ult.slice(8,10)}-${x.ult.slice(5,7)}-${x.ult.slice(0,4)}`:'—';
     return `<tr class="hu-row ${usuSel===u?'hu-sel':''}" data-u="${esc(u)}" onclick="selUsuarioHist(this.dataset.u)" title="Ver solo los registros de este usuario">
-      <td><strong>${esc(u)}</strong></td><td class="td-r">${x.vis}</td><td class="td-r">${x.lla}</td>
+      <td><strong>${esc(u)}</strong></td><td class="td-r">${x.vis}</td><td class="td-r">${x.lla}</td><td class="td-r">${x.cor}</td>
       <td class="td-r" style="color:var(--green);font-weight:700">${x.pagos}</td><td class="td-r" style="color:var(--green);font-weight:700">${fmt(x.rec)}</td>
       <td class="td-r" style="color:#b7860b;font-weight:700">${x.prom}</td><td class="td-r" style="color:#b7860b;font-weight:700">${fmt(x.comp)}</td>
       <td>${ult}</td></tr>`;
-  }).join('') + `<tr class="tr-total"><td>TOTAL</td><td class="td-r">${T.vis}</td><td class="td-r">${T.lla}</td><td class="td-r">${T.pagos}</td><td class="td-r">${fmt(T.rec)}</td><td class="td-r">${T.prom}</td><td class="td-r">${fmt(T.comp)}</td><td></td></tr>`;
+  }).join('') + `<tr class="tr-total"><td>TOTAL</td><td class="td-r">${T.vis}</td><td class="td-r">${T.lla}</td><td class="td-r">${T.cor}</td><td class="td-r">${T.pagos}</td><td class="td-r">${fmt(T.rec)}</td><td class="td-r">${T.prom}</td><td class="td-r">${fmt(T.comp)}</td><td></td></tr>`;
 }
 
 /* Clic en una fila del resumen: filtra por ese usuario (clic de nuevo: todos) */
@@ -3689,7 +3778,7 @@ function exportarHistorialXLSX(){
   const filas=lista.map(v=>{
     const facts=(v.facturasSeleccionadas&&v.facturasSeleccionadas.length)?v.facturasSeleccionadas:null;
     return [
-      excelDateToStr(v.fecha), fmtHora(v.hora), etiquetaMes(mesRegistro(v)), tipoRegistro(v)==='llamada'?'Llamada':'Visita',
+      excelDateToStr(v.fecha), fmtHora(v.hora), etiquetaMes(mesRegistro(v)), ({llamada:'Llamada',correo:'Correo',visita:'Visita'})[tipoRegistro(v)],
       quienRegistro(v), v.cliente, v.rut, v.direccion||'', v.ciudad||'', v.email||'', v.telefono||'',
       v.cobrador||'', v.cargo||'', v.motivo||'', v.resultado||'',
       parseMontoNum(v.montoTotal)||'', facts?facts.length:'', facts?facts.map(f=>f.doc).join(' | '):(v._facturas||''),
@@ -3775,6 +3864,153 @@ const XLSXW = {
     setTimeout(()=>URL.revokeObjectURL(a.href),4000);
   }
 };
+</script>
+<script>
+/* ════════════════════════════════════════
+   GESTIÓN POR CORREO
+   Registro de correos enviados al cliente: fecha, N° de correo y detalle.
+   Disponible para todos los perfiles. Cola offline como las llamadas.
+════════════════════════════════════════ */
+let sugCo=[], CACo=null;
+const ORD_CORREO=['Primer','Segundo','Tercer','Cuarto','Quinto','Sexto','Séptimo','Octavo','Noveno','Décimo'];
+function etiquetaCorreoN(n){ n=Number(n)||0; return n>=1&&n<=10 ? ORD_CORREO[n-1]+' correo' : (n>10?'Correo N° '+n:'Correo'); }
+
+/* Base de clientes: la presencial (DB) + la telefónica (DBTel), sin duplicar RUT */
+function baseCo(){
+  const map=new Map(), key=c=>normRutCruce(c.rut)||String(c.nombre||'').toLowerCase().trim();
+  (typeof DBTel!=='undefined'?DBTel:[]).forEach(c=>{const k=key(c); if(k) map.set(k,c);});
+  (DB||[]).forEach(c=>{const k=key(c); if(k) map.set(k,c);});
+  return Array.from(map.values());
+}
+window.addEventListener('online', ()=>setTimeout(syncCorreos, 1500));
+function refrescarPanelCo(){
+  syncCorreos();
+  const n=baseCo().length;
+  document.getElementById('coDot').className='dot '+(n?'ok':'err');
+  document.getElementById('coDbTxt').textContent=n?`${n} clientes disponibles`:'Sin base de clientes cargada';
+  document.getElementById('coSearchCard').style.display=n?'block':'none';
+  document.getElementById('coNoDB').style.display=n?'none':'';
+  const f=document.getElementById('coFecha'); if(f&&!f.value) f.value=new Date().toISOString().split('T')[0];
+}
+async function cargarBaseCorreos(){
+  const rol=(sessionStorage.getItem('gc_rol')||'').toLowerCase();
+  if(rol==='telefonica') await cargarTelefonica(); else await cargarDesdeSheets();
+  refrescarPanelCo();
+}
+
+function posSCo(){
+  const inp=document.getElementById('coRutS'), box=document.getElementById('coSugBox'), r=inp.getBoundingClientRect();
+  box.style.top=(r.bottom+4)+'px'; box.style.left=r.left+'px'; box.style.width=r.width+'px';
+}
+function buscarCo(v){
+  v=v.trim(); if(v.length<2){closeSugCo();resetCo();return;}
+  const q=v.toLowerCase().replace(/[.\-]/g,'');
+  sugCo=baseCo().filter(c=>{
+    const r=(c.rut||'').toLowerCase().replace(/[.\-]/g,''), n=(c.nombre||'').toLowerCase();
+    return r.includes(q)||n.includes(q);
+  }).slice(0,10);
+  const box=document.getElementById('coSugBox'); posSCo();
+  if(!sugCo.length){box.innerHTML='<div class="si-empty">Sin resultados</div>';box.classList.add('open');return;}
+  box.innerHTML=sugCo.map((c,i)=>`<div class="si" onmousedown="selCo(${i})"><div class="si-name">${esc(c.nombre||c.rut)}</div><div class="si-meta">${esc(c.rut)}${c.email?' · '+esc(c.email):''}</div></div>`).join('');
+  box.classList.add('open');
+}
+function closeSugCo(){document.getElementById('coSugBox').classList.remove('open');}
+function selCo(i){
+  CACo=sugCo[i]; if(!CACo) return;
+  document.getElementById('coRutS').value=CACo.rut+(CACo.nombre?' — '+CACo.nombre:'');
+  document.getElementById('coCNombre').value=CACo.nombre||CACo.rut;
+  document.getElementById('coCRut').value=CACo.rut;
+  closeSugCo();
+  const set=(id,v)=>{document.getElementById(id).textContent=v||'—';};
+  set('coFRut',CACo.rut); set('coFName',CACo.nombre); set('coFEmail',CACo.email);
+  set('coFTel',[CACo.telefono,CACo.movil].filter(Boolean).join(' · ')); set('coFCiu',CACo.ciudad); set('coFVen',CACo.vendedor);
+  const t=(CACo.total_adeudado!==undefined&&String(CACo.total_adeudado).trim()!=='')?CACo.total_adeudado:(CACo.monto_total||'');
+  set('coFTot',fmtCLP(t)); set('coFPrev','Consultando…');
+  document.getElementById('coFicha').classList.add('on');
+  sugerirNumeroCorreo(CACo);
+}
+function resetCo(){
+  CACo=null;
+  ['coCNombre','coCRut'].forEach(id=>document.getElementById(id).value='');
+  document.getElementById('coFicha').classList.remove('on');
+}
+
+/* Sugiere el siguiente N° según los correos ya enviados a este cliente por todo el equipo
+   (servidor) + los que están en la cola local sin sincronizar. */
+async function sugerirNumeroCorreo(c){
+  const rutN=normRutCruce(c.rut);
+  const pend=getCorreosPend().filter(x=>normRutCruce(x.rut)===rutN);
+  let total=0, ultimo=0, info='';
+  try{
+    if(navigator.onLine && _token){
+      const j=await fetch(`${CONFIG.GAS_URL}?action=correos_cliente&rut=${encodeURIComponent(c.rut)}&token=${encodeURIComponent(_token)}&t=${Date.now()}`).then(r=>r.json());
+      if(j.ok){ total=j.data.total||0; ultimo=j.data.ultimoNumero||0;
+        if(total) info=`último: ${etiquetaCorreoN(ultimo).toLowerCase()} el ${j.data.ultimaFecha||'—'}${j.data.ultimoUsuario?' por '+j.data.ultimoUsuario:''}`; }
+    }
+  }catch(e){}
+  if(CACo!==c) return;   // el usuario ya eligió otro cliente
+  pend.forEach(x=>{ total++; ultimo=Math.max(ultimo, Number(x.numeroCorreo)||0); });
+  document.getElementById('coFPrev').textContent = total ? `${total} (${info||'incluye pendientes de sincronizar'})` : 'Ninguno — este será el primero';
+  const sel=document.getElementById('coNumero'), sig=Math.min(ultimo+1,10);
+  sel.value=String(sig);
+}
+
+function datosCorreoForm(){
+  const fmtF=s=>{if(!s)return"";const[y,m,d]=s.split("-");return d&&m&&y?`${d}-${m}-${y}`:s;};
+  const n=Number(document.getElementById('coNumero').value)||'';
+  return {
+    tipo:'correo', cliente:document.getElementById('coCNombre').value.trim()||document.getElementById('coRutS').value.trim(),
+    rut:document.getElementById('coCRut').value, email:CACo?(CACo.email||''):'', telefono:CACo?(CACo.telefono||CACo.movil||''):'',
+    fecha:fmtF(document.getElementById('coFecha').value), hora:new Date().toTimeString().slice(0,5),
+    numeroCorreo:n, resultado:n?etiquetaCorreoN(n):'', comentarios:document.getElementById('coDetalle').value.trim()
+  };
+}
+async function guardarCorreoApp(){
+  const d=datosCorreoForm();
+  if(!d.cliente){showToast('⚠️ Selecciona un cliente','err');return;}
+  if(!d.fecha){showToast('⚠️ Indica la fecha de envío','err');return;}
+  if(!d.numeroCorreo){showToast('⚠️ Indica el N° de correo','err');return;}
+  if(!d.comentarios){showToast('⚠️ Escribe el detalle del correo','err');return;}
+  const v={id:Date.now(), ...d, _usuario:_usuario, timestamp:new Date().toISOString()};
+  const ok=await enviarCorreoReg(v);
+  if(ok===null) return;   // rechazado por datos: el formulario queda para corregir
+  showToast(ok?'☁️ Correo registrado en Sheets':'💾 Correo guardado (pendiente de sincronizar)', ok?'ok':'');
+  // visible de inmediato en el historial
+  registrosRemotos=[{...v,_tipo:'correo',_remote:true,_pend:!ok}, ...registrosRemotos.filter(x=>String(x.id)!==String(v.id))];
+  ['coDetalle','coRutS','coNumero'].forEach(id=>document.getElementById(id).value='');
+  document.getElementById('coFecha').value=new Date().toISOString().split('T')[0];
+  resetCo();
+}
+function resumenOdooCorreoForm(){
+  const d=datosCorreoForm();
+  if(!d.cliente){showToast('⚠️ Selecciona un cliente primero','err');return;}
+  abrirResumenOdoo({...d, resultado:d.resultado||'(sin N° de correo)'});
+}
+
+/* ── Cola offline de correos ── */
+function getCorreosPend(){ try{return JSON.parse(localStorage.getItem('co_pending')||'[]');}catch(e){return[];} }
+function setCorreosPend(a){ try{localStorage.setItem('co_pending',JSON.stringify(a));}catch(e){} }
+async function enviarCorreoReg(v){
+  if(!navigator.onLine){ const p=getCorreosPend(); p.push(v); setCorreosPend(p); return false; }
+  try{
+    const j=await apiPost('guardar_correo',{data:v});
+    if(j.ok) return true;
+    // Rechazo por datos (no por conexión/sesión): no se encola, se avisa para corregir
+    if(j.error && j.error!=='SESION_EXPIRADA' && !/servidor|ocupado/i.test(j.error)){ showToast('⚠️ '+j.error,'err'); return null; }
+  }catch(e){}
+  const p=getCorreosPend(); p.push(v); setCorreosPend(p); return false;
+}
+async function syncCorreos(){
+  if(!navigator.onLine || !_token) return 0;
+  const p=getCorreosPend(); if(!p.length) return 0;
+  const rest=[]; let env=0;
+  for(const v of p){
+    try{ const j=await apiPost('guardar_correo',{data:v}); if(j.ok) env++; else rest.push(v); }
+    catch(e){ rest.push(v); }
+  }
+  setCorreosPend(rest);
+  return env;
+}
 </script>
 </body>
 </html>
