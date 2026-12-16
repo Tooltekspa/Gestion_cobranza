@@ -1,60 +1,65 @@
-/* ══════════════════════════════════════════════════
-   SERVICE WORKER — Cobranza Tooltek v2
-══════════════════════════════════════════════════ */
+/* ════════════════════════════════════════════════════════════════
+   Service Worker — Cobranza Tooltek
+   · La página (index.html) se pide SIEMPRE primero a GitHub (red primero).
+     La copia guardada solo se usa sin internet → ya no hace falta Ctrl+Shift+R.
+   · Íconos y manifest: se usa la copia guardada y se actualiza en segundo plano.
+   · Las llamadas a Apps Script y otros dominios NO pasan por aquí (van directo).
+   · Al cambiar VERSION, se borran todas las copias antiguas.
+════════════════════════════════════════════════════════════════ */
+const VERSION = 'cobranza-2026-12-16';
+const PAGINA = new URL('index.html', self.registration.scope).href;
 
-const CACHE  = 'cobranza-v8';
-const ASSETS = [
-  '/Gestion_cobranza/',
-  '/Gestion_cobranza/index.html',
-  '/Gestion_cobranza/manifest.json',
-  '/Gestion_cobranza/icon-192.png',
-  '/Gestion_cobranza/icon-512.png'
-];
-
-// Dominios que NUNCA deben ser interceptados por el SW
-const PASSTHROUGH = [
-  'script.google.com',
-  'script.googleusercontent.com',
-  'googleapis.com',
-  'fonts.googleapis.com',
-  'fonts.gstatic.com'
-];
-
-self.addEventListener('install', e => {
+self.addEventListener('install', (e) => {
+  self.skipWaiting();                              // la versión nueva se activa de inmediato
   e.waitUntil(
-    caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting())
+    caches.open(VERSION)
+      .then((c) => c.addAll([PAGINA, new URL('manifest.json', self.registration.scope).href]))
+      .catch(() => {})
   );
 });
 
-self.addEventListener('activate', e => {
+self.addEventListener('activate', (e) => {
   e.waitUntil(
     caches.keys()
-      .then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
-      .then(() => self.clients.claim())
+      .then((ks) => Promise.all(ks.filter((k) => k !== VERSION).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim())            // toma control de las pestañas abiertas
   );
 });
 
-self.addEventListener('fetch', e => {
-  const url = e.request.url;
+self.addEventListener('fetch', (e) => {
+  const req = e.request;
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;   // Apps Script, fuentes, etc.: directo a la red
 
-  // Dejar pasar SIEMPRE: externos, no-GET, y dominios de Google
-  if (e.request.method !== 'GET') return;
-  if (PASSTHROUGH.some(d => url.includes(d))) return;
-  if (!url.startsWith(self.location.origin)) return;
+  const esPagina = req.mode === 'navigate' || (req.headers.get('accept') || '').includes('text/html');
+  if (esPagina) {
+    e.respondWith(
+      fetch(req, { cache: 'no-store' })
+        .then((r) => {
+          if (r.ok) { const copia = r.clone(); caches.open(VERSION).then((c) => c.put(PAGINA, copia)); }
+          return r;
+        })
+        .catch(() => caches.match(PAGINA).then((r) => r || new Response(
+          '<h3 style="font-family:sans-serif;padding:20px">Sin conexión y sin copia guardada. Conéctate a internet y vuelve a abrir la app.</h3>',
+          { headers: { 'Content-Type': 'text/html; charset=utf-8' } })))
+    );
+    return;
+  }
 
   e.respondWith(
-    caches.match(e.request).then(cached => {
-      if (cached) return cached;
-      return fetch(e.request).then(res => {
-        if (res && res.status === 200) {
-          caches.open(CACHE).then(c => c.put(e.request, res.clone()));
-        }
-        return res;
-      }).catch(() => cached || new Response('Sin conexión', { status: 503 }));
+    caches.match(req).then((guardada) => {
+      const red = fetch(req).then((r) => {
+        if (r.ok) { const copia = r.clone(); caches.open(VERSION).then((c) => c.put(req, copia)); }
+        return r;
+      }).catch(() => guardada);
+      return guardada || red;
     })
   );
 });
 
-self.addEventListener('message', e => {
-  if (e.data && e.data.type === 'SKIP_WAITING') self.skipWaiting();
+/* Sincronización en segundo plano: avisa a la app que envíe los pendientes */
+self.addEventListener('sync', (e) => {
+  e.waitUntil(self.clients.matchAll({ includeUncontrolled: true })
+    .then((cs) => cs.forEach((c) => c.postMessage({ type: 'DO_SYNC' }))));
 });
