@@ -341,6 +341,18 @@ tr:hover td{background:var(--pale)}
 .est-otro{background:#FEF9E7;color:#B7860B}
 .riesgo-off{color:#7A8791;font-style:italic;font-size:12px}
 
+/* ══ HISTORIAL ADMIN: filtros por mes / usuario ══ */
+.hist-admin{background:#fff;border-radius:var(--r);box-shadow:var(--sh);padding:12px 14px;margin-bottom:13px}
+.hist-admin .hf-row{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end}
+.hist-admin .field{flex:1;min-width:140px}
+.hu-table{width:100%;border-collapse:collapse;font-size:.8rem;margin-top:12px}
+.hu-table th{background:var(--pale);padding:7px 9px;text-align:left;font-size:.65rem;text-transform:uppercase;letter-spacing:.8px;color:var(--dk);font-weight:700;border-bottom:2px solid var(--bdr);white-space:nowrap}
+.hu-table td{padding:7px 9px;border-bottom:1px solid var(--bg2);white-space:nowrap}
+.hu-table tr.hu-row{cursor:pointer}.hu-table tr.hu-row:hover td{background:var(--pale)}
+.hu-table tr.hu-sel td{background:#e8f1fb;font-weight:700}
+.hu-table .tr-total td{background:var(--pale);font-weight:700;border-top:2px solid var(--md);color:var(--dk)}
+.hu-quien{display:inline-block;background:var(--pale);color:var(--dk);border-radius:100px;padding:1px 8px;font-size:.68rem;font-weight:700;margin-left:4px}
+
 /* ══ FILTRO POR DÍAS DE VENCIDO (mixto) ══ */
 .fv-wrap{display:none}
 .fv-wrap.on{display:block}
@@ -625,6 +637,26 @@ tr:hover td{background:var(--pale)}
 
 <!-- ══════════ HISTORIAL ══════════ -->
 <div class="panel" id="panel-historial">
+  <div class="hist-admin" id="histAdmin" style="display:none">
+    <div class="hf-row">
+      <div class="field"><label>Mes</label><select id="hfMes" onchange="filtrar()"></select></div>
+      <div class="field"><label>Realizado por</label><select id="hfUsuario" onchange="filtrar()"></select></div>
+      <div class="field"><label>Tipo</label>
+        <select id="hfTipo" onchange="filtrar()">
+          <option value="">Visitas y llamadas</option>
+          <option value="visita">Solo visitas</option>
+          <option value="llamada">Solo llamadas</option>
+        </select>
+      </div>
+      <button class="btn-exp csv" onclick="exportarFiltroCSV()" style="height:38px">📄 Exportar filtro</button>
+    </div>
+    <div style="overflow-x:auto">
+      <table class="hu-table">
+        <thead><tr><th>Usuario</th><th class="td-r">Visitas</th><th class="td-r">Llamadas</th><th class="td-r">Pagos</th><th class="td-r">Recaudado</th><th class="td-r">Promesas</th><th class="td-r">Comprometido</th><th>Última gestión</th></tr></thead>
+        <tbody id="huBody"></tbody>
+      </table>
+    </div>
+  </div>
   <div class="stats-grid" id="statsGrid"></div>
   <div class="exp-bar">
     <button class="btn-exp csv" onclick="exportCSV()">📄 Exportar CSV</button>
@@ -1975,7 +2007,7 @@ function guardar(){
     proximaVisita:fmtFecha(document.getElementById("proximaVisita").value),
     comentarios:document.getElementById("comentarios").value,
     geo:geo?(geo.lng?geo.lat+", "+geo.lng:geo.lat):"", geoAcc:geo?geo.acc:"",
-    firma, foto, timestamp:new Date().toISOString()
+    firma, foto, _usuario:_usuario, timestamp:new Date().toISOString()
   };
   visitas.unshift(v);
   localStorage.setItem('vc', JSON.stringify(visitas));
@@ -2123,11 +2155,22 @@ function exportCSV(){
    PWA — SERVICE WORKER
 ════════════════════════════════════════ */
 if ('serviceWorker' in navigator && location.hostname === 'tooltekspa.github.io') {
-  navigator.serviceWorker.register('/Gestion_cobranza/sw.js', { scope: '/Gestion_cobranza/' }).then(reg => {
+  const _habiaSW = !!navigator.serviceWorker.controller;
+  // updateViaCache:'none' → el navegador revisa sw.js en GitHub cada vez, sin usar su caché
+  navigator.serviceWorker.register('/Gestion_cobranza/sw.js', { scope: '/Gestion_cobranza/', updateViaCache: 'none' }).then(reg => {
+    reg.update().catch(()=>{});
     navigator.serviceWorker.addEventListener('message', e => {
       if (e.data && e.data.type === 'DO_SYNC') syncPendientes();
     });
   }).catch(err => console.warn('SW:', err));
+  // Cuando se activa una versión nueva: recarga sola, salvo que haya un formulario a medio llenar
+  let _recargando = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!_habiaSW || _recargando) return;
+    const ocupado = (document.getElementById('cNombre')||{}).value || (document.getElementById('telCNombre')||{}).value;
+    if (ocupado) { showToast('🔄 Hay una versión nueva: se aplicará al volver a abrir la app'); return; }
+    _recargando = true; location.reload();
+  });
 }
 
 /* ════════════════════════════════════════
@@ -2741,7 +2784,10 @@ async function cargarHistorial(){
     const localIds  = new Set(visitas.map(v=>String(v.id)));
     const serverOnly = serverArr.filter(x=>!localIds.has(String(x.id)));
     // locales primero (conservan foto/firma), luego los que solo están en el servidor
-    registrosRemotos = [...visitas, ...serverOnly];
+    const porId = {}; serverArr.forEach(x=>{ porId[String(x.id)] = x; });
+    // Copia local (con foto/firma) + datos del servidor (quién la registró, según el servidor)
+    const locales = visitas.map(v=>{ const s=porId[String(v.id)]; return s ? {...s, ...v, _usuario: s._usuario || v._usuario, _remote:false} : v; });
+    registrosRemotos = [...locales, ...serverOnly];
     renderHist();
   }catch(err){
     showToast('Error al cargar registros: '+err.message,'err');
@@ -2757,7 +2803,9 @@ function getVisitaById(id){
 /* ── renderHist: admin usa registros remotos; cobrador usa locales ── */
 function renderHist(f=""){
   const usarRemoto = registrosRemotos.length > 0;
-  const fuente = usarRemoto ? registrosRemotos : visitas;
+  const fuente0 = usarRemoto ? registrosRemotos : visitas;
+  if(!_esAdmin){ const ha=document.getElementById('histAdmin'); if(ha) ha.style.display='none'; }
+  const fuente = _esAdmin ? filtrarHistAdmin(fuente0) : fuente0;
   const lista = f
     ? fuente.filter(v => (v.cliente||"").toLowerCase().includes(f.toLowerCase())
         || (v.rut||"").replace(/[.\-]/g,"").includes(f.replace(/[.\-]/g,""))
@@ -2766,7 +2814,7 @@ function renderHist(f=""){
   const pagos = fuente.filter(v=>v.resultado==="Pago realizado").length;
   const proms = fuente.filter(v=>v.resultado==="Promesa de pago").length;
   document.getElementById("statsGrid").innerHTML=`
-    <div class="stat"><div class="num">${fuente.length}</div><div class="lbl">${_esAdmin?'Todos los registros':'Mis registros'}</div></div>
+    <div class="stat"><div class="num">${fuente.length}</div><div class="lbl">${_esAdmin?(fuente.length===fuente0.length?'Todos los registros':'Registros del filtro'):'Mis registros'}</div></div>
     <div class="stat"><div class="num" style="color:var(--green)">${pagos}</div><div class="lbl">Pagos</div></div>
     <div class="stat"><div class="num" style="color:#b7860b">${proms}</div><div class="lbl">Promesas</div></div>`;
   const cnt=document.getElementById("lista");
@@ -2777,12 +2825,12 @@ function renderHist(f=""){
     <div class="vc ${vc2[v.resultado]||""}">
       <div class="vh" onclick="toggleV('h${_i}')">
         <div><div class="vn2">${v._tipo==='llamada'?'📞 ':''}${v.cliente}</div>
-        <div class="vm">${v.rut?v.rut+" · ":""}${excelDateToStr(v.fecha)}${v.hora?" · "+fmtHora(v.hora):""}${(v.cobrador||v._usuario)?" · "+(v.cobrador||v._usuario):""}</div></div>
+        <div class="vm">${v.rut?v.rut+" · ":""}${excelDateToStr(v.fecha)}${v.hora?" · "+fmtHora(v.hora):""}${_esAdmin?`<span class="hu-quien">👤 ${esc(quienRegistro(v0))}</span>`:(v.cobrador?" · "+v.cobrador:"")}</div></div>
         <span class="bdg ${bc[v.resultado]||"bo"}">${v.resultado}</span>
       </div>
       <div class="vb" id="vb-h${_i}">
         <div class="dg">
-          ${v._remote&&v._usuario?`<div class="di"><label>Registrado por</label><p style="font-weight:700;color:var(--dk)">${v._usuario}</p></div>`:""}
+          ${_esAdmin?`<div class="di"><label>Realizado por</label><p style="font-weight:700;color:var(--dk)">${esc(quienRegistro(v0))}</p></div>`:""}
           ${v._tipo==='llamada'?`<div class="di"><label>Tipo</label><p>📞 Llamada telefónica</p></div>`:""}
           ${v.rut?`<div class="di"><label>RUT</label><p>${v.rut}</p></div>`:""}
           ${v.direccion?`<div class="di"><label>Dirección</label><p>${v.direccion}${v.ciudad?", "+v.ciudad:""}</p></div>`:""}
@@ -3392,7 +3440,7 @@ function resumenOdooLlamadaForm(){
 </script>
 <script>
 /* ════════════════════════════════════════
-   FILTRO POR DÍAS DE VENCIDO — solo rol MIXTO
+   FILTRO POR DÍAS DE VENCIDO — roles MIXTO y ADMINISTRADOR
    Rangos: 11-30 · 31-60 · 61-90 · 91-180 · más de 180 días
    Filtra la lista de clientes, el buscador y la tabla de facturas.
 ════════════════════════════════════════ */
@@ -3410,25 +3458,28 @@ const FV_IDS = {
   tel: {wrap:'fvTel',  chips:'fvTelChips',  list:'fvTelList',  ver:'fvTelVer',  rut:'telRutS'}
 };
 
+/* Quién ve el filtro: mixto y administrador */
+function fvHabilitado(){ return _esMixto || _esAdmin; }
+
 function fvBase(p){ return p==='tel' ? baseTel() : DB; }
 function enRango(d, r){ const n=Number(d.dias)||0; return n>=r.min && n<=r.max; }
 function docsEnRango(c, r){ return (c.documentos||[]).filter(d=>d.monto>0 && enRango(d,r)); }
 
 /* Cliente pasa el filtro si tiene al menos 1 factura en el rango */
 function pasaFV(c, p){
-  if(!_esMixto || !FV[p]) return true;
+  if(!fvHabilitado() || !FV[p]) return true;
   return docsEnRango(c, FV_RANGOS[FV[p]]).length > 0;
 }
 /* Facturas a mostrar en la tabla (si el filtro deja 0, muestra todas) */
 function docsFV(docs, p){
-  if(!_esMixto || !FV[p] || FVtodas[p]) return docs;
+  if(!fvHabilitado() || !FV[p] || FVtodas[p]) return docs;
   const r = FV_RANGOS[FV[p]];
   const f = docs.filter(d=>enRango(d,r));
   return f.length ? f : docs;
 }
 function fvLabelTotal(p, n, nAll){
   const btn = document.getElementById(FV_IDS[p].ver);
-  const activo = _esMixto && FV[p];
+  const activo = fvHabilitado() && FV[p];
   if(btn){
     if(activo && (n<nAll || FVtodas[p])){
       btn.textContent = FVtodas[p] ? `Solo ${FV_RANGOS[FV[p]].txt}` : `Ver todas (${nAll})`;
@@ -3450,7 +3501,7 @@ function actualizarFV(){
     const w = document.getElementById(FV_IDS[p].wrap);
     if(!w) return;
     const base = fvBase(p);
-    if(!_esMixto || !base.length){ w.classList.remove('on'); return; }
+    if(!fvHabilitado() || !base.length){ w.classList.remove('on'); return; }
     w.classList.add('on');
     pintarChipsFV(p);
     if(FV[p] && document.getElementById(FV_IDS[p].list).classList.contains('on')) pintarListaFV(p);
@@ -3479,6 +3530,27 @@ function selFV(p, k){
 }
 
 let _fvLista = {pres:[], tel:[]};
+let _fvExport = {pres:[], tel:[]};
+
+/* Exporta a CSV la lista de clientes del rango (con el detalle de cada factura) */
+function exportarFV(p){
+  const items=_fvExport[p]||[], r=FV_RANGOS[FV[p]];
+  if(!items.length||!r){ showToast('No hay clientes en la lista','err'); return; }
+  const h=['Tramo','Cliente','RUT','Ciudad','Vendedor','Teléfono','Móvil','Documento','Vencimiento','Días vencido','Monto factura','Total cliente en el tramo'];
+  const rows=[];
+  items.forEach(x=>{
+    docsEnRango(x.c,r).sort((a,b)=>(Number(b.dias)||0)-(Number(a.dias)||0)).forEach(d=>rows.push([
+      r.txt, x.c.nombre, x.c.rut, x.c.ciudad||'', x.c.vendedor||'', x.c.telefono||'', x.c.movil||'',
+      d.doc, excelDateToStr(d.vencimiento), Number(d.dias)||0, d.monto, x.monto
+    ]));
+  });
+  const cel=c=>{ let t=(c==null?'':String(c)); if(/^[=+\-@]/.test(t)) t="'"+t; return `"${t.replace(/"/g,'""')}"`; };
+  const csv=[h,...rows].map(fila=>fila.map(cel).join(';')).join('\n');
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv;charset=utf-8;'}));
+  a.download=`vencidos_${r.txt.replace(/[^a-zA-Z0-9]+/g,'_')}_${new Date().toISOString().slice(0,10)}.csv`; a.click();
+  showToast(`📄 ${items.length} cliente(s) · ${rows.length} factura(s) exportadas`,'ok');
+}
 function pintarListaFV(p){
   const list = document.getElementById(FV_IDS[p].list);
   const r = FV_RANGOS[FV[p]];
@@ -3492,7 +3564,10 @@ function pintarListaFV(p){
   if(!items.length){
     list.innerHTML = `<div class="si-empty">Sin clientes con facturas de ${r.txt}</div>`;
   } else {
-    list.innerHTML = `<div class="fv-head">${items.length} cliente${items.length>1?'s':''} · ${r.txt} · ${clp(tot)}</div>` +
+    _fvExport[p] = items;
+    list.innerHTML = `<div class="fv-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+        <span>${items.length} cliente${items.length>1?'s':''} · ${r.txt} · ${clp(tot)}</span>
+        <button class="btn-sm" onclick="event.stopPropagation();exportarFV('${p}')">📄 Exportar</button></div>` +
       items.map((x,i)=>`<div class="fv-item" onclick="abrirFV('${p}',${i})">
         <div><div class="nm">${esc(x.c.nombre||x.c.rut)}${badgeProt(x.c.rut)}</div>
         <div class="mt">${esc(x.c.rut||'')}${x.c.ciudad?' · '+esc(x.c.ciudad):''} · ${x.n} factura${x.n>1?'s':''} · máx. ${x.max} días</div></div>
@@ -3522,6 +3597,105 @@ function abrirFV(p, i){
   };
   ['cargarDesdeSheets','cargarDesdeCache','cargarTelefonica','cargarTelCache','mostrarApp','refrescarPanelTel'].forEach(envolver);
 })();
+</script>
+<script>
+/* ════════════════════════════════════════
+   HISTORIAL ADMIN — por mes y por usuario que realizó la gestión
+════════════════════════════════════════ */
+const MESES_ES=['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
+let _hfIniciado=false;
+
+function quienRegistro(v){ return String(v._usuario || (!v._remote ? (_usuario||'') : '') || 'Sin usuario').trim(); }
+function tipoRegistro(v){ return (v._tipo==='llamada'||v.tipo==='llamada') ? 'llamada' : 'visita'; }
+function mesRegistro(v){ const k=fechaKey(v); return k ? k.slice(0,7) : ''; }
+function etiquetaMes(m){ if(!m) return 'Sin fecha'; const [y,mm]=m.split('-'); return `${MESES_ES[+mm-1]} ${y}`; }
+
+/* Arma las opciones de Mes y Usuario según los datos cargados (conserva la selección) */
+function poblarFiltrosHist(fuente){
+  const selMes=document.getElementById('hfMes'), selU=document.getElementById('hfUsuario');
+  const mesAct=selMes.value, uAct=selU.value;
+  const meses=[...new Set(fuente.map(mesRegistro).filter(Boolean))].sort().reverse();
+  const usuarios=[...new Set(fuente.map(quienRegistro))].sort((a,b)=>a.localeCompare(b,'es'));
+  selMes.innerHTML='<option value="">Todos los meses</option>'+meses.map(m=>`<option value="${m}">${etiquetaMes(m)}</option>`).join('');
+  selU.innerHTML='<option value="">Todos los usuarios</option>'+usuarios.map(u=>`<option value="${esc(u)}">${esc(u)}</option>`).join('');
+  if(!_hfIniciado){
+    // Primera vez: mes actual (si tiene registros)
+    const hoy=new Date(), m=`${hoy.getFullYear()}-${String(hoy.getMonth()+1).padStart(2,'0')}`;
+    selMes.value = meses.includes(m) ? m : '';
+    _hfIniciado=true;
+  }else{
+    selMes.value = (mesAct==='' || meses.includes(mesAct)) ? mesAct : '';
+    selU.value   = (uAct==='' || usuarios.includes(uAct)) ? uAct : '';
+  }
+}
+
+/* Aplica Mes + Tipo (+ Usuario a la lista); pinta el resumen por usuario del mes */
+function filtrarHistAdmin(fuente){
+  document.getElementById('histAdmin').style.display='';
+  poblarFiltrosHist(fuente);
+  const mes=document.getElementById('hfMes').value;
+  const usu=document.getElementById('hfUsuario').value;
+  const tipo=document.getElementById('hfTipo').value;
+  const delMes = fuente.filter(v => (!mes || mesRegistro(v)===mes) && (!tipo || tipoRegistro(v)===tipo));
+  pintarResumenUsuarios(delMes, usu);
+  return usu ? delMes.filter(v=>quienRegistro(v)===usu) : delMes;
+}
+
+function pintarResumenUsuarios(regs, usuSel){
+  const g={};
+  regs.forEach(v=>{
+    const u=quienRegistro(v);
+    if(!g[u]) g[u]={vis:0,lla:0,pagos:0,rec:0,prom:0,comp:0,ult:''};
+    const x=g[u], m=parseMontoNum(v.montoPagado), k=fechaKey(v);
+    tipoRegistro(v)==='llamada' ? x.lla++ : x.vis++;
+    if(v.resultado==='Pago realizado'){ x.pagos++; x.rec+=m; }
+    else if(v.resultado==='Promesa de pago'){ x.prom++; x.comp+=m; }
+    if(k && k>x.ult) x.ult=k;
+  });
+  const fmt=n=>'$'+Math.round(n||0).toLocaleString('es-CL');
+  const filas=Object.entries(g).sort((a,b)=>(b[1].vis+b[1].lla)-(a[1].vis+a[1].lla));
+  const tb=document.getElementById('huBody');
+  if(!filas.length){ tb.innerHTML='<tr><td colspan="8" style="text-align:center;padding:14px;color:var(--soft)">Sin gestiones en el período</td></tr>'; return; }
+  const T={vis:0,lla:0,pagos:0,rec:0,prom:0,comp:0};
+  tb.innerHTML=filas.map(([u,x])=>{
+    Object.keys(T).forEach(k=>T[k]+=x[k]);
+    const ult=x.ult?`${x.ult.slice(8,10)}-${x.ult.slice(5,7)}-${x.ult.slice(0,4)}`:'—';
+    return `<tr class="hu-row ${usuSel===u?'hu-sel':''}" data-u="${esc(u)}" onclick="selUsuarioHist(this.dataset.u)" title="Ver solo los registros de este usuario">
+      <td><strong>${esc(u)}</strong></td><td class="td-r">${x.vis}</td><td class="td-r">${x.lla}</td>
+      <td class="td-r" style="color:var(--green);font-weight:700">${x.pagos}</td><td class="td-r" style="color:var(--green);font-weight:700">${fmt(x.rec)}</td>
+      <td class="td-r" style="color:#b7860b;font-weight:700">${x.prom}</td><td class="td-r" style="color:#b7860b;font-weight:700">${fmt(x.comp)}</td>
+      <td>${ult}</td></tr>`;
+  }).join('') + `<tr class="tr-total"><td>TOTAL</td><td class="td-r">${T.vis}</td><td class="td-r">${T.lla}</td><td class="td-r">${T.pagos}</td><td class="td-r">${fmt(T.rec)}</td><td class="td-r">${T.prom}</td><td class="td-r">${fmt(T.comp)}</td><td></td></tr>`;
+}
+
+/* Clic en una fila del resumen: filtra por ese usuario (clic de nuevo: todos) */
+function selUsuarioHist(u){
+  const sel=document.getElementById('hfUsuario');
+  sel.value = sel.value===u ? '' : u;
+  filtrar();
+}
+
+/* Exporta exactamente lo que se ve con el filtro (mes, usuario, tipo y búsqueda) */
+function exportarFiltroCSV(){
+  const lista=window._histLista||[];
+  if(!lista.length){ showToast('No hay registros en el filtro','err'); return; }
+  const h=['Mes','Fecha','Hora','Tipo','Realizado por','Cliente','RUT','Resultado','Motivo','Recibe','Monto pagado/comprometido','Fecha promesa','Próxima gestión','Facturas','Observaciones'];
+  const rows=lista.map(v=>[
+    etiquetaMes(mesRegistro(v)), excelDateToStr(v.fecha), fmtHora(v.hora), tipoRegistro(v)==='llamada'?'Llamada':'Visita',
+    quienRegistro(v), v.cliente, v.rut, v.resultado, v.motivo||'', v.cobrador||'', parseMontoNum(v.montoPagado)||'',
+    excelDateToStr(v.fechaPromesa), excelDateToStr(v.proximaVisita),
+    (v.facturasSeleccionadas&&v.facturasSeleccionadas.length)?v.facturasSeleccionadas.map(f=>f.doc).join(' | '):(v._facturas||''),
+    v.comentarios||''
+  ]);
+  // Celdas que empiezan con = + - @ se anteponen con ' para que Excel no las ejecute como fórmula
+  const cel=c=>{ let t=(c==null?'':String(c)); if(/^[=+\-@]/.test(t)) t="'"+t; return `"${t.replace(/"/g,'""')}"`; };
+  const csv=[h,...rows].map(r=>r.map(cel).join(';')).join('\n');
+  const mes=document.getElementById('hfMes').value||'todos', usu=document.getElementById('hfUsuario').value||'todos';
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob(['﻿'+csv],{type:'text/csv;charset=utf-8;'}));
+  a.download=`historial_${mes}_${usu.replace(/[^a-zA-Z0-9]+/g,'_')}.csv`; a.click();
+  showToast(`📄 ${lista.length} registro(s) exportados`,'ok');
+}
 </script>
 </body>
 </html>
