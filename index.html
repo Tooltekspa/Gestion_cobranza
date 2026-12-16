@@ -648,7 +648,6 @@ tr:hover td{background:var(--pale)}
           <option value="llamada">Solo llamadas</option>
         </select>
       </div>
-      <button class="btn-exp csv" onclick="exportarFiltroCSV()" style="height:38px">📄 Exportar filtro</button>
     </div>
     <div style="overflow-x:auto">
       <table class="hu-table">
@@ -659,7 +658,7 @@ tr:hover td{background:var(--pale)}
   </div>
   <div class="stats-grid" id="statsGrid"></div>
   <div class="exp-bar">
-    <button class="btn-exp csv" onclick="exportCSV()">📄 Exportar CSV</button>
+    <button class="btn-exp" onclick="exportarHistorialXLSX()" title="Descarga lo que se ve en el historial (con filtros y búsqueda)">📊 Exportar Excel</button>
     <button class="btn-exp" id="btnSync" onclick="syncManual()" style="background:var(--dk)">☁️ Sincronizar Sheets</button>
     <button class="btn-exp" onclick="testConexion()" style="background:#666;font-size:.75rem">🔧 Test conexión</button>
   </div>
@@ -2818,6 +2817,7 @@ function renderHist(f=""){
     <div class="stat"><div class="num" style="color:var(--green)">${pagos}</div><div class="lbl">Pagos</div></div>
     <div class="stat"><div class="num" style="color:#b7860b">${proms}</div><div class="lbl">Promesas</div></div>`;
   const cnt=document.getElementById("lista");
+  window._histLista=lista;
   if(!lista.length){cnt.innerHTML=`<div class="empty"><div class="ic">📭</div><p>${f?"Sin resultados":"No hay registros aún"}</p></div>`;return;}
   const bc={"Pago realizado":"bp","Promesa de pago":"bpr","Cliente ausente":"ba","Negativa de pago":"bn","Reagendar visita":"br","Volver a llamar":"br","Otro":"bo"};
   const vc2={"Pago realizado":"vp","Promesa de pago":"vpr","Cliente ausente":"va","Negativa de pago":"vn","Reagendar visita":"vr","Volver a llamar":"vr"};
@@ -3532,24 +3532,21 @@ function selFV(p, k){
 let _fvLista = {pres:[], tel:[]};
 let _fvExport = {pres:[], tel:[]};
 
-/* Exporta a CSV la lista de clientes del rango (con el detalle de cada factura) */
+/* Exporta a Excel la lista de clientes del rango (una fila por factura) */
 function exportarFV(p){
   const items=_fvExport[p]||[], r=FV_RANGOS[FV[p]];
   if(!items.length||!r){ showToast('No hay clientes en la lista','err'); return; }
-  const h=['Tramo','Cliente','RUT','Ciudad','Vendedor','Teléfono','Móvil','Documento','Vencimiento','Días vencido','Monto factura','Total cliente en el tramo'];
-  const rows=[];
+  const cols=[{h:'Tramo',w:14},{h:'Cliente',w:32},{h:'RUT',w:13},{h:'Ciudad',w:14},{h:'Vendedor',w:18},{h:'Teléfono',w:15},{h:'Móvil',w:15},
+    {h:'Documento',w:22},{h:'Vencimiento',t:'d',w:12},{h:'Días vencido',t:'n',w:12},{h:'Monto factura',t:'n',w:14},{h:'Total cliente en el tramo',t:'n',w:16}];
+  const filas=[];
   items.forEach(x=>{
-    docsEnRango(x.c,r).sort((a,b)=>(Number(b.dias)||0)-(Number(a.dias)||0)).forEach(d=>rows.push([
+    docsEnRango(x.c,r).sort((a,b)=>(Number(b.dias)||0)-(Number(a.dias)||0)).forEach(d=>filas.push([
       r.txt, x.c.nombre, x.c.rut, x.c.ciudad||'', x.c.vendedor||'', x.c.telefono||'', x.c.movil||'',
-      d.doc, excelDateToStr(d.vencimiento), Number(d.dias)||0, d.monto, x.monto
+      d.doc, excelDateToStr(d.vencimiento), Number(d.dias)||0, Number(d.monto)||0, x.monto
     ]));
   });
-  const cel=c=>{ let t=(c==null?'':String(c)); if(/^[=+\-@]/.test(t)) t="'"+t; return `"${t.replace(/"/g,'""')}"`; };
-  const csv=[h,...rows].map(fila=>fila.map(cel).join(';')).join('\n');
-  const a=document.createElement('a');
-  a.href=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv;charset=utf-8;'}));
-  a.download=`vencidos_${r.txt.replace(/[^a-zA-Z0-9]+/g,'_')}_${new Date().toISOString().slice(0,10)}.csv`; a.click();
-  showToast(`📄 ${items.length} cliente(s) · ${rows.length} factura(s) exportadas`,'ok');
+  XLSXW.descargar(XLSXW.libro('Vencidos '+r.txt, cols, filas), `vencidos_${r.txt.normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-zA-Z0-9]+/g,'_')}_${new Date().toISOString().slice(0,10)}.xlsx`);
+  showToast(`📊 ${items.length} cliente(s) · ${filas.length} factura(s) exportadas`,'ok');
 }
 function pintarListaFV(p){
   const list = document.getElementById(FV_IDS[p].list);
@@ -3567,7 +3564,7 @@ function pintarListaFV(p){
     _fvExport[p] = items;
     list.innerHTML = `<div class="fv-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px">
         <span>${items.length} cliente${items.length>1?'s':''} · ${r.txt} · ${clp(tot)}</span>
-        <button class="btn-sm" onclick="event.stopPropagation();exportarFV('${p}')">📄 Exportar</button></div>` +
+        <button class="btn-sm" onclick="event.stopPropagation();exportarFV('${p}')">📊 Excel</button></div>` +
       items.map((x,i)=>`<div class="fv-item" onclick="abrirFV('${p}',${i})">
         <div><div class="nm">${esc(x.c.nombre||x.c.rut)}${badgeProt(x.c.rut)}</div>
         <div class="mt">${esc(x.c.rut||'')}${x.c.ciudad?' · '+esc(x.c.ciudad):''} · ${x.n} factura${x.n>1?'s':''} · máx. ${x.max} días</div></div>
@@ -3675,27 +3672,109 @@ function selUsuarioHist(u){
   filtrar();
 }
 
-/* Exporta exactamente lo que se ve con el filtro (mes, usuario, tipo y búsqueda) */
-function exportarFiltroCSV(){
-  const lista=window._histLista||[];
-  if(!lista.length){ showToast('No hay registros en el filtro','err'); return; }
-  const h=['Mes','Fecha','Hora','Tipo','Realizado por','Cliente','RUT','Resultado','Motivo','Recibe','Monto pagado/comprometido','Fecha promesa','Próxima gestión','Facturas','Observaciones'];
-  const rows=lista.map(v=>[
-    etiquetaMes(mesRegistro(v)), excelDateToStr(v.fecha), fmtHora(v.hora), tipoRegistro(v)==='llamada'?'Llamada':'Visita',
-    quienRegistro(v), v.cliente, v.rut, v.resultado, v.motivo||'', v.cobrador||'', parseMontoNum(v.montoPagado)||'',
-    excelDateToStr(v.fechaPromesa), excelDateToStr(v.proximaVisita),
-    (v.facturasSeleccionadas&&v.facturasSeleccionadas.length)?v.facturasSeleccionadas.map(f=>f.doc).join(' | '):(v._facturas||''),
-    v.comentarios||''
-  ]);
-  // Celdas que empiezan con = + - @ se anteponen con ' para que Excel no las ejecute como fórmula
-  const cel=c=>{ let t=(c==null?'':String(c)); if(/^[=+\-@]/.test(t)) t="'"+t; return `"${t.replace(/"/g,'""')}"`; };
-  const csv=[h,...rows].map(r=>r.map(cel).join(';')).join('\n');
-  const mes=document.getElementById('hfMes').value||'todos', usu=document.getElementById('hfUsuario').value||'todos';
-  const a=document.createElement('a');
-  a.href=URL.createObjectURL(new Blob(['﻿'+csv],{type:'text/csv;charset=utf-8;'}));
-  a.download=`historial_${mes}_${usu.replace(/[^a-zA-Z0-9]+/g,'_')}.csv`; a.click();
-  showToast(`📄 ${lista.length} registro(s) exportados`,'ok');
+/* Exporta a Excel exactamente lo que se ve en el historial (filtros + búsqueda) */
+function exportarHistorialXLSX(){
+  // Si aún no se ha pintado el historial, se usa la fuente completa disponible
+  let lista = window._histLista;
+  if(!lista){ lista = registrosRemotos.length ? registrosRemotos : visitas; }
+  if(!lista.length){ showToast('No hay registros para exportar','err'); return; }
+  const cols=[
+    {h:'Fecha',t:'d',w:11},{h:'Hora',w:7},{h:'Mes',w:15},{h:'Tipo',w:9},{h:'Realizado por',w:20},
+    {h:'Cliente',w:32},{h:'RUT',w:13},{h:'Dirección',w:28},{h:'Ciudad',w:14},{h:'Correo',w:24},{h:'Teléfono',w:15},
+    {h:'Recibe la visita',w:18},{h:'Cargo',w:14},{h:'Motivo',w:18},{h:'Resultado',w:18},
+    {h:'Total deuda',t:'n',w:13},{h:'N° facturas',t:'n',w:11},{h:'Facturas',w:30},
+    {h:'Monto pagado / comprometido',t:'n',w:16},{h:'Fecha promesa',t:'d',w:13},{h:'Próxima gestión',t:'d',w:13},
+    {h:'Observaciones',w:45},{h:'Ubicación GPS',w:22},{h:'Foto',w:6},{h:'Firma',w:6}
+  ];
+  const filas=lista.map(v=>{
+    const facts=(v.facturasSeleccionadas&&v.facturasSeleccionadas.length)?v.facturasSeleccionadas:null;
+    return [
+      excelDateToStr(v.fecha), fmtHora(v.hora), etiquetaMes(mesRegistro(v)), tipoRegistro(v)==='llamada'?'Llamada':'Visita',
+      quienRegistro(v), v.cliente, v.rut, v.direccion||'', v.ciudad||'', v.email||'', v.telefono||'',
+      v.cobrador||'', v.cargo||'', v.motivo||'', v.resultado||'',
+      parseMontoNum(v.montoTotal)||'', facts?facts.length:'', facts?facts.map(f=>f.doc).join(' | '):(v._facturas||''),
+      parseMontoNum(v.montoPagado)||'', excelDateToStr(v.fechaPromesa), excelDateToStr(v.proximaVisita),
+      v.comentarios||'', v.geo||'', (v.foto||v.tiene_foto)?'Sí':'', (v.firma||v.tiene_firma)?'Sí':''
+    ];
+  });
+  const mes=(document.getElementById('hfMes')||{}).value||'', usu=(document.getElementById('hfUsuario')||{}).value||'';
+  const nombre=['historial', mes||'todos', usu?usu.normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-zA-Z0-9]+/g,'_'):''].filter(Boolean).join('_')+'.xlsx';
+  XLSXW.descargar(XLSXW.libro('Historial', cols, filas), nombre);
+  showToast(`📊 ${filas.length} registro(s) exportados a Excel`,'ok');
 }
+
+/* ════════════════════════════════════════
+   GENERADOR XLSX NATIVO (sin librerías externas)
+   Una hoja, encabezado con color, filtros, fila fija,
+   montos como número y fechas como fecha real de Excel.
+════════════════════════════════════════ */
+const XLSXW = {
+  _crcT:null,
+  crc32(u8){
+    if(!this._crcT){ this._crcT=new Uint32Array(256); for(let n=0;n<256;n++){ let c=n; for(let k=0;k<8;k++) c=(c&1)?(0xEDB88320^(c>>>1)):(c>>>1); this._crcT[n]=c>>>0; } }
+    let c=0xFFFFFFFF; for(let i=0;i<u8.length;i++) c=this._crcT[(c^u8[i])&0xFF]^(c>>>8);
+    return (c^0xFFFFFFFF)>>>0;
+  },
+  zip(files){
+    const enc=new TextEncoder(), parts=[], central=[]; let off=0;
+    const u16=v=>[v&255,(v>>>8)&255], u32=v=>[v&255,(v>>>8)&255,(v>>>16)&255,(v>>>24)&255];
+    const t=new Date(), dt=(t.getHours()<<11)|(t.getMinutes()<<5)|(t.getSeconds()>>1), dd=((t.getFullYear()-1980)<<9)|((t.getMonth()+1)<<5)|t.getDate();
+    files.forEach(f=>{
+      const nm=enc.encode(f.name), d=enc.encode(f.data), crc=this.crc32(d);
+      const lh=new Uint8Array([...u32(0x04034b50),...u16(20),...u16(0x0800),...u16(0),...u16(dt),...u16(dd),...u32(crc),...u32(d.length),...u32(d.length),...u16(nm.length),...u16(0)]);
+      parts.push(lh,nm,d);
+      central.push(new Uint8Array([...u32(0x02014b50),...u16(20),...u16(20),...u16(0x0800),...u16(0),...u16(dt),...u16(dd),...u32(crc),...u32(d.length),...u32(d.length),...u16(nm.length),...u16(0),...u16(0),...u16(0),...u16(0),...u32(0),...u32(off)]),nm);
+      off+=lh.length+nm.length+d.length;
+    });
+    const cd=central.reduce((s,x)=>s+x.length,0);
+    const fin=new Uint8Array([...u32(0x06054b50),...u16(0),...u16(0),...u16(files.length),...u16(files.length),...u32(cd),...u32(off),...u16(0)]);
+    return new Blob([...parts,...central,fin],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+  },
+  x(v){ return String(v==null?'':v).replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g,'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); },
+  col(i){ let s=''; i++; while(i>0){ const m=(i-1)%26; s=String.fromCharCode(65+m)+s; i=Math.floor((i-1)/26); } return s; },
+  fechaSerial(v){
+    const m=/^(\d{2})-(\d{2})-(\d{4})$/.exec(String(v||'').trim());
+    return m ? Date.UTC(+m[3],+m[2]-1,+m[1])/86400000+25569 : null;
+  },
+  libro(hoja, cols, filas){
+    const self=this, nC=cols.length, nF=filas.length+1, ultima=this.col(nC-1)+nF;
+    const celda=(v,c,r)=>{
+      const ref=self.col(c)+r, t=cols[c].t;
+      if(v===''||v==null) return '';
+      if(t==='n' && typeof v==='number' && isFinite(v)) return `<c r="${ref}" s="2"><v>${v}</v></c>`;
+      if(t==='d'){ const sn=self.fechaSerial(v); if(sn!==null) return `<c r="${ref}" s="3"><v>${sn}</v></c>`; }
+      return `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${self.x(v)}</t></is></c>`;
+    };
+    const head=`<row r="1">${cols.map((c,i)=>`<c r="${this.col(i)}1" t="inlineStr" s="1"><is><t>${this.x(c.h)}</t></is></c>`).join('')}</row>`;
+    const body=filas.map((f,ri)=>`<row r="${ri+2}">${f.map((v,ci)=>celda(v,ci,ri+2)).join('')}</row>`).join('');
+    const sheet=`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<dimension ref="A1:${ultima}"/>
+<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>
+<cols>${cols.map((c,i)=>`<col min="${i+1}" max="${i+1}" width="${c.w||14}" customWidth="1"/>`).join('')}</cols>
+<sheetData>${head}${body}</sheetData>
+<autoFilter ref="A1:${ultima}"/>
+</worksheet>`;
+    const nombreHoja=this.x(String(hoja).replace(/[\\\/\?\*\[\]:]/g,' ').slice(0,31));
+    return this.zip([
+      {name:'[Content_Types].xml', data:`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`},
+      {name:'_rels/.rels', data:`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`},
+      {name:'xl/workbook.xml', data:`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="${nombreHoja}" sheetId="1" r:id="rId1"/></sheets><definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">'${nombreHoja.replace(/'/g,"''")}'!$A$1:$${this.col(nC-1)}$${nF}</definedName></definedNames></workbook>`},
+      {name:'xl/_rels/workbook.xml.rels', data:`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`},
+      {name:'xl/styles.xml', data:`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="dd\\-mm\\-yyyy"/></numFmts><fonts count="2"><font><sz val="10"/><name val="Calibri"/></font><font><b/><sz val="10"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF1E4D8C"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="3" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`},
+      {name:'xl/worksheets/sheet1.xml', data:sheet}
+    ]);
+  },
+  descargar(blob, nombre){
+    const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=nombre; a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),4000);
+  }
+};
 </script>
 </body>
 </html>
