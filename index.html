@@ -709,6 +709,7 @@ tr:hover td{background:var(--pale)}
       <div class="kn" id="kpiPct">—</div>
       <div class="ks" id="kpiPctSub">Cargando cartera...</div>
       <div class="rec-bar"><div class="rec-fill" id="recFill" style="width:0%"></div></div>
+      <div class="ks" id="kpiPctDet" style="margin-top:6px;line-height:1.45"></div>
     </div>
   </div>
 
@@ -3190,7 +3191,8 @@ async function syncLlamadas(){
    Recaudado por día · Promesas · % recuperado
 ════════════════════════════════════════ */
 let _dashRegistros = [];      // visitas + llamadas (servidor + locales, sin duplicados)
-let _dashDeudaCartera = null; // deuda vigente de la(s) cartera(s) desde Sheets
+let _dashDeudaCartera = null; // deuda vigente NETA de la(s) cartera(s) desde Sheets (facturas − notas de crédito)
+let _dashCarteraDet = null;   // desglose: {facturas, notas_credito, sin_cliente, filas_sin_cliente}
 let _dashCargado = false;
 
 function parseMontoNum(v){
@@ -3259,9 +3261,23 @@ async function cargarDashboard(forzar=false){
     _dashRegistros=[...visitas,...serverArr.filter(x=>!localIds.has(String(x.id)))];
     // Deuda vigente de la(s) cartera(s) para el % recuperado
     let deuda=null;
-    if(rC&&rC.ok) deuda=(rC.data.clientes||[]).reduce((s,c)=>s+parseMontoNum(c.monto_total),0);
-    if(rT&&rT.ok) deuda=(deuda||0)+(rT.data.clientes||[]).reduce((s,c)=>s+parseMontoNum(c.monto_total),0);
+    // Cartera NETA: usa el resumen del servidor (cuadra con la hoja completa, incluye notas de crédito);
+    // si el servidor es antiguo y no lo envía, suma por cliente.
+    const det={facturas:0,notas_credito:0,sin_cliente:0,filas_sin_cliente:0};
+    const sumar=(data)=>{
+      if(data.resumen){
+        ['facturas','notas_credito','sin_cliente','filas_sin_cliente'].forEach(k=>det[k]+=Number(data.resumen[k])||0);
+        return Number(data.resumen.neto)||0;
+      }
+      return (data.clientes||[]).reduce((s,c)=>{
+        const f=parseMontoNum(c.monto_total), nc=parseMontoNum(c.notas_credito);
+        det.facturas+=f; det.notas_credito+=nc; return s+f+nc;
+      },0);
+    };
+    if(rC&&rC.ok) deuda=sumar(rC.data);
+    if(rT&&rT.ok) deuda=(deuda||0)+sumar(rT.data);
     _dashDeudaCartera=deuda;
+    _dashCarteraDet=deuda===null?null:det;
     _dashCargado=true;
     renderDashboard();
   }catch(err){
@@ -3313,8 +3329,15 @@ function renderDashboard(){
     pctEl.textContent=pct.toFixed(1)+'%';
     pctSub.textContent=`${fmt(totRec)} de ${fmt(totalDeuda)}`;
     fill.style.width=Math.min(100,pct)+'%';
+    // Desglose para que el total no confunda
+    const d=_dashCarteraDet||{}, det=document.getElementById('kpiPctDet');
+    let html=`Cartera neta <b>${fmt(_dashDeudaCartera)}</b> + recaudado <b>${fmt(totRec)}</b>`;
+    if(d.notas_credito) html+=`<br>Facturas ${fmt(d.facturas)} · Notas de crédito −${fmt(Math.abs(d.notas_credito))}`;
+    if(d.sin_cliente) html+=`<br><span title="Filas de la hoja de deuda cuyo nombre no coincide con la hoja Clientes">Sin cliente asociado: ${fmt(d.sin_cliente)} (${d.filas_sin_cliente} fila${d.filas_sin_cliente===1?'':'s'})</span>`;
+    det.innerHTML=html;
   }else{
     pctEl.textContent='—';
+    document.getElementById('kpiPctDet').innerHTML='';
     pctSub.textContent='No se pudo cargar la cartera';
     fill.style.width='0%';
   }
