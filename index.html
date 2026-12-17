@@ -1367,7 +1367,80 @@ const PDFGen = {
 /* ════════════════════════════════════════
    APP STATE
 ════════════════════════════════════════ */
-let DB=[], visitas=JSON.parse(localStorage.getItem("vc")||"[]");
+let DB=[], visitas=[];   // las visitas locales se cargan desde IndexedDB (ver LocalStore)
+
+/* ════════════════════════════════════════
+   ALMACENAMIENTO LOCAL DE VISITAS (IndexedDB)
+   Antes: localStorage (~5 MB, se llenaba con 1-2 fotos y la visita podía perderse).
+   Ahora: IndexedDB (cientos de MB). Si el navegador no lo permite, se usa
+   localStorage como respaldo y se avisa si no hay espacio.
+════════════════════════════════════════ */
+const LocalStore = {
+  _p:null, db:null,
+  abrir(){
+    if(this._p) return this._p;
+    this._p = new Promise(res=>{
+      try{
+        const rq = indexedDB.open('cobranza_tooltek', 1);
+        rq.onupgradeneeded = () => { const d=rq.result; if(!d.objectStoreNames.contains('visitas')) d.createObjectStore('visitas',{keyPath:'id'}); };
+        rq.onsuccess = () => { this.db = rq.result; res(this.db); };
+        rq.onerror   = () => res(null);
+      }catch(e){ res(null); }
+    });
+    return this._p;
+  },
+  async _tx(modo, fn){
+    const db = await this.abrir(); if(!db) throw new Error('IndexedDB no disponible');
+    return new Promise((res,rej)=>{
+      const t = db.transaction('visitas', modo), rq = fn(t.objectStore('visitas'));
+      t.oncomplete = () => res(rq ? rq.result : true);
+      t.onerror = () => rej(t.error); t.onabort = () => rej(t.error || new Error('Transacción abortada'));
+    });
+  },
+  async todas(){ return (await this._tx('readonly', st=>st.getAll())) || []; },
+  async put(v){
+    if(await this.abrir()){ try{ await this._tx('readwrite', st=>st.put(v)); return true; }catch(e){ console.error('[LocalStore]',e); return false; } }
+    try{ localStorage.setItem('vc', JSON.stringify(visitas)); return true; }catch(e){ console.error('[LocalStore] sin espacio',e); return false; }
+  },
+  async del(id){
+    if(await this.abrir()){ try{ await this._tx('readwrite', st=>st.delete(id)); return true; }catch(e){ return false; } }
+    try{ localStorage.setItem('vc', JSON.stringify(visitas)); return true; }catch(e){ return false; }
+  }
+};
+
+/* Carga las visitas locales y migra las guardadas por versiones anteriores
+   (localStorage 'vc' y la cola 'vc_pending', que podía tener visitas que no
+   alcanzaron a quedar en 'vc'). Solo borra lo antiguo si todo se copió bien. */
+async function cargarVisitasLocales(){
+  let viejas=[], pend=[];
+  try{ viejas=JSON.parse(localStorage.getItem('vc')||'[]'); }catch(e){}
+  try{ pend=JSON.parse(localStorage.getItem('vc_pending')||'[]'); }catch(e){}
+  const pendIds=new Set(pend.map(v=>String(v&&v.id)));
+  const db=await LocalStore.abrir();
+  let lista=[];
+  if(db){
+    try{ lista=await LocalStore.todas(); }catch(e){ lista=[]; }
+    const ids=new Set(lista.map(v=>String(v.id)));
+    let todoOk=true;
+    for(const v of [...viejas, ...pend]){
+      if(!v || !v.id || ids.has(String(v.id))) continue;
+      ids.add(String(v.id));
+      if(pendIds.has(String(v.id))) v.synced=false;
+      if(await LocalStore.put(v)) lista.push(v); else { todoOk=false; lista.push(v); }
+    }
+    if(todoOk){ localStorage.removeItem('vc'); localStorage.removeItem('vc_pending'); }
+  }else{
+    const ids=new Set(viejas.map(v=>String(v.id)));
+    lista=[...viejas, ...pend.filter(v=>v&&v.id&&!ids.has(String(v.id))).map(v=>({...v,synced:false}))];
+  }
+  lista.sort((a,b)=>Number(b.id)-Number(a.id));
+  visitas=lista;
+  // Pide al navegador que no borre estos datos aunque falte espacio
+  try{ if(navigator.storage && navigator.storage.persist) navigator.storage.persist(); }catch(e){}
+  try{ setPendientes(); if(typeof renderHist==='function') renderHist((document.getElementById('srch')||{}).value||''); }catch(e){}
+  return visitas;
+}
+const visitasListas = cargarVisitasLocales();
 let firma="", foto="", geo=null, delId=null, CA=null, sugData=[];
 let facturasSeleccionadas=[];
 
@@ -1625,7 +1698,7 @@ document.addEventListener("DOMContentLoaded",()=>{
   // PWA + Sync init
   updateOnlineStatus();
   if(!DB.length) cargarDesdeCache();
-  setPendientes(getPendientes());
+  setPendientes();
   setTimeout(syncPendientes, 2000);
   // Verificar sesión
   verificarSesionInicial();
@@ -2017,11 +2090,25 @@ function setGeoManual(val){
 }
 
 /* ── FOTO con nombre de cliente ── */
+/* La foto se reduce (máx. 1280 px, JPEG 70%) antes de guardarla:
+   de 3-5 MB pasa a ~100-250 KB, suficiente como evidencia. */
 function handleFoto(inp){
   const f=inp.files[0]; if(!f)return;
-  const reader=new FileReader();
-  reader.onload=e=>{
-    foto=e.target.result;
+  const url=URL.createObjectURL(f), img=new Image();
+  img.onload=()=>{
+    const max=1280, r=Math.min(1, max/Math.max(img.naturalWidth, img.naturalHeight));
+    const w=Math.round(img.naturalWidth*r), h=Math.round(img.naturalHeight*r);
+    const cv=document.createElement('canvas'); cv.width=w; cv.height=h;
+    cv.getContext('2d').drawImage(img,0,0,w,h);
+    URL.revokeObjectURL(url);
+    mostrarFotoCapturada(cv.toDataURL('image/jpeg',0.7));
+  };
+  img.onerror=()=>{ URL.revokeObjectURL(url); const rd=new FileReader(); rd.onload=e=>mostrarFotoCapturada(e.target.result); rd.readAsDataURL(f); };
+  img.src=url;
+}
+function mostrarFotoCapturada(dataUrl){
+  {
+    foto=dataUrl;
     document.getElementById("fotoPrev").src=foto;
     document.getElementById("fotoPrev").style.display="block";
     document.getElementById("fotoRm").style.display="inline-block";
@@ -2031,10 +2118,9 @@ function handleFoto(inp){
     const rut=document.getElementById("cRut").value||"";
     const fecha=new Date().toISOString().split("T")[0];
     const nombre=`${rut?rut+"_":""}${cliente.replace(/[^a-zA-Z0-9áéíóúñÁÉÍÓÚÑ\s]/g,"").replace(/\s+/g,"_")}_${fecha}`;
-    document.getElementById("fotoNombre").textContent=`📁 Se guardará como: ${nombre}.jpg`;
-    foto._nombre=nombre;
-  };
-  reader.readAsDataURL(f);
+    const kb=Math.round(foto.length*0.75/1024);
+    document.getElementById("fotoNombre").textContent=`📁 Se guardará como: ${nombre}.jpg (${kb} KB)`;
+  }
 }
 function removeFoto(){
   foto="";
@@ -2066,7 +2152,9 @@ function clearFirma(){
 }
 
 /* ── GUARDAR ── */
-function guardar(){
+let _guardandoVisita=false;
+async function guardar(){
+  if(_guardandoVisita) return;          // evita doble registro por doble toque
   const nombre=document.getElementById("cNombre").value.trim()||document.getElementById("rutS").value.trim();
   const fecha=document.getElementById("fecha").value, res=document.getElementById("resultado").value;
   if(!nombre){showToast("⚠️ Selecciona un cliente","err");return;}
@@ -2094,15 +2182,27 @@ function guardar(){
     geo:geo?(geo.lng?geo.lat+", "+geo.lng:geo.lat):"", geoAcc:geo?geo.acc:"",
     firma, foto, _usuario:_usuario, timestamp:new Date().toISOString()
   };
-  visitas.unshift(v);
-  localStorage.setItem('vc', JSON.stringify(visitas));
-
-  showToast('✅ Visita registrada', 'ok');
-  resetForm();
-  setTimeout(() => showTab('historial'), 900);
-
-  // Intentar enviar directo a Sheets
-  enviarVisitaSheets(v);
+  _guardandoVisita=true;
+  try{
+    await visitasListas;
+    visitas.unshift(v);
+    const okLocal = await LocalStore.put(v);
+    if(!okLocal){
+      // No se pudo guardar en el teléfono: se intenta enviar de inmediato
+      const enviado = await enviarVisitaSheets(v);
+      if(!enviado){
+        visitas.shift(); setPendientes();
+        alert('⚠️ NO SE PUDO GUARDAR LA VISITA\n\nEl teléfono no tiene espacio disponible y no hay conexión para enviarla.\n\nLos datos siguen en el formulario: libera espacio o busca señal y vuelve a presionar "Guardar".');
+        return;
+      }
+      showToast('✅ Visita enviada (sin copia en el teléfono)', 'ok');
+    }else{
+      showToast(navigator.onLine ? '✅ Visita registrada' : '💾 Visita guardada en el teléfono — se enviará al haber señal', 'ok');
+    }
+    resetForm();
+    setTimeout(() => showTab('historial'), 900);
+    if(okLocal) enviarVisitaSheets(v);   // intenta enviar ya; si falla queda pendiente
+  } finally { _guardandoVisita=false; }
 }
 
 function resetForm(){
@@ -2212,7 +2312,7 @@ function askDelete(id){delId=id;document.getElementById("overlay").classList.add
 function closeModal(){document.getElementById("overlay").classList.remove("open");delId=null;}
 function doDelete(){
   visitas=visitas.filter(v=>v.id!==delId);
-  localStorage.setItem("vc",JSON.stringify(visitas));
+  LocalStore.del(delId); setPendientes();
   closeModal(); renderHist(document.getElementById("srch").value);
   showToast("Registro eliminado","err");
 }
@@ -2345,15 +2445,20 @@ function cargarDesdeCache() {
 /* ════════════════════════════════════════
    SINCRONIZACIÓN VISITAS → GOOGLE SHEETS
 ════════════════════════════════════════ */
+/* Un registro pendiente se envía solo con la sesión de quien lo creó
+   (si otra persona entra en el mismo teléfono, no se envía a su nombre). */
+function esMio(v){ return !v._usuario || !_usuario || v._usuario === _usuario; }
 function getPendientes() {
-  try { return JSON.parse(localStorage.getItem('vc_pending') || '[]'); }
-  catch(e) { return []; }
+  return visitas.filter(v => !v.synced && esMio(v));
 }
-function setPendientes(arr) {
+/* Globo rojo de la pestaña Historial: visitas + llamadas + correos sin enviar */
+function setPendientes() {
   try {
-    localStorage.setItem('vc_pending', JSON.stringify(arr));
+    const n = getPendientes().length
+      + (typeof getLlamadasPend==='function' ? getLlamadasPend().filter(esMio).length : 0)
+      + (typeof getCorreosPend==='function' ? getCorreosPend().filter(esMio).length : 0);
     const badge = document.getElementById('pendingBadge');
-    if (arr.length > 0) { badge.textContent = arr.length; badge.classList.add('show'); }
+    if (n > 0) { badge.textContent = n; badge.classList.add('show'); badge.title = n + ' registro(s) sin enviar'; }
     else { badge.classList.remove('show'); }
   } catch(e) {}
 }
@@ -2370,42 +2475,39 @@ function prepararParaSync(v) {
 }
 
 async function enviarVisitaSheets(v) {
-  if (!navigator.onLine || !CONFIG.GAS_URL || CONFIG.GAS_URL.includes('PEGA_AQUI')) {
-    marcarPendiente(v.id);
-    return;
-  }
+  if (!navigator.onLine || !_token) { marcarPendiente(v.id); return false; }
   try {
     const json = await apiPost('guardar_visita', {data: prepararParaSync(v)});
     if (json.ok) {
       marcarSynced(v.id);
       showToast('☁️ Visita enviada a Sheets', 'ok');
-    } else {
-      throw new Error(json.error || 'Error desconocido');
+      return true;
     }
+    throw new Error(json.error || 'Error desconocido');
   } catch(err) {
     console.error('[Sheets]', err.message);
     marcarPendiente(v.id);
+    return false;
   }
 }
 
 function marcarSynced(id) {
-  visitas = visitas.map(v => v.id === id ? {...v, synced: true} : v);
-  localStorage.setItem('vc', JSON.stringify(visitas));
-  setPendientes(getPendientes().filter(x => x.id !== id));
-  renderHist();
-}
-
-function marcarPendiente(id) {
-  const p = getPendientes();
   const v = visitas.find(x => x.id === id);
-  if (v && !p.find(x => x.id === id)) { p.push(v); setPendientes(p); }
+  if (v) { v.synced = true; LocalStore.put(v); }
+  setPendientes();
+  renderHist((document.getElementById('srch')||{}).value||'');
 }
 
-async function syncPendientes() {
-  if (!navigator.onLine || !CONFIG.GAS_URL || CONFIG.GAS_URL.includes('PEGA_AQUI')) return;
-  const pendientes = getPendientes();
-  if (!pendientes.length) return;
+function marcarPendiente(id) { setPendientes(); }
 
+let _syncVisitasEnCurso = false;
+async function syncPendientes() {
+  if (!navigator.onLine || !_token || _syncVisitasEnCurso) return 0;
+  await visitasListas;
+  const pendientes = getPendientes();
+  if (!pendientes.length) return 0;
+  _syncVisitasEnCurso = true;
+  try {
   const bar = document.getElementById('syncBar');
   const txt = document.getElementById('syncBarTxt');
   bar.className = 'sync-bar show syncing';
@@ -2429,6 +2531,8 @@ async function syncPendientes() {
   } else {
     bar.className = 'sync-bar';
   }
+  return enviados;
+  } finally { _syncVisitasEnCurso = false; }
 }
 
 async function testConexion() {
@@ -2467,8 +2571,8 @@ async function syncManual() {
 /* ════════════════════════════════════════
    LOGIN Y SESIÓN
 ════════════════════════════════════════ */
-let _token = sessionStorage.getItem('gc_token') || '';
-let _usuario = sessionStorage.getItem('gc_usuario') || '';
+let _token = localStorage.getItem('gc_token') || '';
+let _usuario = localStorage.getItem('gc_usuario') || '';
 let _loginIntentos = 0;
 let _bloqueadoHasta = 0;
 
@@ -2479,8 +2583,8 @@ function verificarSesionInicial() {
       .then(j => {
         if (j.ok && j.data && j.data.usuario) {
           // Guardar rol actualizado desde servidor
-          const rol = j.data.rol || sessionStorage.getItem('gc_rol') || 'cobrador';
-          sessionStorage.setItem('gc_rol', rol);
+          const rol = j.data.rol || localStorage.getItem('gc_rol') || 'cobrador';
+          localStorage.setItem('gc_rol', rol);
           mostrarApp(j.data.nombre || _usuario, rol);
         } else {
           cerrarSesionApp(false);
@@ -2488,7 +2592,7 @@ function verificarSesionInicial() {
       })
       .catch(() => {
         // Sin red → usar datos guardados
-        if (_token) mostrarApp(_usuario, sessionStorage.getItem('gc_rol') || 'cobrador');
+        if (_token) mostrarApp(_usuario, localStorage.getItem('gc_rol') || 'cobrador');
         else mostrarLogin();
       });
   } else {
@@ -2528,13 +2632,13 @@ async function doLogin() {
     if (json.ok && json.data && json.data.token) {
       _token = json.data.token;
       _usuario = json.data.nombre || user;
-      sessionStorage.setItem('gc_token', _token);
-      sessionStorage.setItem('gc_usuario', _usuario);
-      sessionStorage.setItem('gc_rol', json.data.rol||'cobrador');
+      localStorage.setItem('gc_token', _token);
+      localStorage.setItem('gc_usuario', _usuario);
+      localStorage.setItem('gc_rol', json.data.rol||'cobrador');
       _loginIntentos = 0;
       document.getElementById('loginPass').value = '';
       document.getElementById('loginUser').value = '';
-      mostrarApp(_usuario, sessionStorage.getItem('gc_rol')||'cobrador');
+      mostrarApp(_usuario, localStorage.getItem('gc_rol')||'cobrador');
       showToast(`✅ Bienvenido, ${_usuario}`, 'ok');
     } else {
       _loginIntentos++;
@@ -2561,10 +2665,17 @@ function ocultarErrorLogin() {
 }
 
 function cerrarSesionApp(confirmar = true, limpiar = true) {
-  if (confirmar && !confirm('¿Cerrar sesión?')) return;
+  if (confirmar) {
+    let n = 0;
+    try { n = getPendientes().length + getLlamadasPend().filter(esMio).length + getCorreosPend().filter(esMio).length; } catch(e) {}
+    const msg = n
+      ? `Tienes ${n} registro(s) SIN ENVIAR.\n\nNo se pierden: quedan guardados en este teléfono y se enviarán cuando vuelvas a ingresar con TU usuario y haya señal.\n\n¿Cerrar sesión igual?`
+      : '¿Cerrar sesión?';
+    if (!confirm(msg)) return;
+  }
   if (_token) apiPost('logout', {}).catch(()=>{});
   _token = ''; _usuario = '';
-  ['gc_token','gc_usuario','gc_rol','gc_tel'].forEach(k => sessionStorage.removeItem(k));
+  ['gc_token','gc_usuario','gc_rol','gc_tel'].forEach(k => localStorage.removeItem(k));
   if (limpiar) {
     // Al salir: borrar bases de clientes y alertas guardadas en el equipo.
     // Las visitas/llamadas NO sincronizadas se conservan (no se pierde trabajo).
@@ -2788,14 +2899,14 @@ async function doLogin() {
     if (json.ok && json.data && json.data.token) {
       _token = json.data.token;
       _usuario = json.data.nombre || user;
-      sessionStorage.setItem('gc_token', _token);
-      sessionStorage.setItem('gc_usuario', _usuario);
-      sessionStorage.setItem('gc_rol', json.data.rol||'cobrador');
-      sessionStorage.setItem('gc_tel', json.data.telefonica ? '1' : '0');
+      localStorage.setItem('gc_token', _token);
+      localStorage.setItem('gc_usuario', _usuario);
+      localStorage.setItem('gc_rol', json.data.rol||'cobrador');
+      localStorage.setItem('gc_tel', json.data.telefonica ? '1' : '0');
       _loginIntentos = 0;
       document.getElementById('loginPass').value = '';
       document.getElementById('loginUser').value = '';
-      mostrarApp(_usuario, sessionStorage.getItem('gc_rol')||'cobrador');
+      mostrarApp(_usuario, localStorage.getItem('gc_rol')||'cobrador');
       showToast(`✅ Bienvenido, ${_usuario}`, 'ok');
     } else {
       _loginIntentos++;
@@ -2820,16 +2931,16 @@ function verificarSesionInicial() {
       .then(r => r.json())
       .then(j => {
         if (j.ok && j.data && j.data.usuario) {
-          const rol = j.data.rol || sessionStorage.getItem('gc_rol') || 'cobrador';
-          sessionStorage.setItem('gc_rol', rol);
-          sessionStorage.setItem('gc_tel', j.data.telefonica ? '1' : '0');
+          const rol = j.data.rol || localStorage.getItem('gc_rol') || 'cobrador';
+          localStorage.setItem('gc_rol', rol);
+          localStorage.setItem('gc_tel', j.data.telefonica ? '1' : '0');
           mostrarApp(j.data.nombre || _usuario, rol);
         } else {
           cerrarSesionApp(false);
         }
       })
       .catch(() => {
-        if (_token) mostrarApp(_usuario, sessionStorage.getItem('gc_rol') || 'cobrador');
+        if (_token) mostrarApp(_usuario, localStorage.getItem('gc_rol') || 'cobrador');
         else mostrarLogin();
       });
   } else {
@@ -2987,7 +3098,8 @@ function escRegistro(v){
 async function syncManual() {
   if (!navigator.onLine) { showToast('📵 Sin conexión', 'err'); return; }
   if (!CONFIG.GAS_URL || CONFIG.GAS_URL.includes('PEGA_AQUI')) { showToast('⚠️ Configura la URL del Apps Script', 'err'); return; }
-  const pendientesV = visitas.filter(v => !v.synced);
+  await visitasListas;
+  const pendientesV = getPendientes();
   const pendientesL = getLlamadasPend();
   const pendientesC = getCorreosPend();
   if (!pendientesV.length && !pendientesL.length && !pendientesC.length) { showToast('✅ Todo está sincronizado', 'ok'); return; }
@@ -3195,7 +3307,7 @@ function resetLlamadaForm(){
 
 /* ── Cola de llamadas pendientes (offline) ── */
 function getLlamadasPend(){ try{return JSON.parse(localStorage.getItem('ll_pending')||'[]');}catch(e){return[];} }
-function setLlamadasPend(a){ try{localStorage.setItem('ll_pending', JSON.stringify(a));}catch(e){} }
+function setLlamadasPend(a){ try{localStorage.setItem('ll_pending', JSON.stringify(a));}catch(e){} try{ setPendientes(); }catch(e){} }
 async function enviarLlamada(v){
   if(!navigator.onLine || !CONFIG.GAS_URL || CONFIG.GAS_URL.includes('PEGA_AQUI')){ const p=getLlamadasPend(); p.push(v); setLlamadasPend(p); return false; }
   try{
@@ -3203,17 +3315,24 @@ async function enviarLlamada(v){
     if(j.ok) return true; throw new Error(j.error||'Error');
   }catch(err){ const p=getLlamadasPend(); p.push(v); setLlamadasPend(p); return false; }
 }
+let _syncLlamEnCurso=false;
 async function syncLlamadas(){
-  if(!navigator.onLine) return 0;
+  if(!navigator.onLine || !_token || _syncLlamEnCurso) return 0;
   const p=getLlamadasPend(); if(!p.length) return 0;
+  _syncLlamEnCurso=true;
   const rest=[]; let env=0;
+  try{
   for(const v of p){
+    if(!esMio(v)){ rest.push(v); continue; }   // de otro usuario: espera a que esa persona ingrese
     try{
       const j=await apiPost('guardar_llamada',{data:v});
       if(j.ok) env++; else rest.push(v);
     }catch(e){ rest.push(v); }
   }
-  setLlamadasPend(rest);
+  // conserva lo que se haya agregado a la cola mientras se enviaba
+  const nuevos=getLlamadasPend().filter(x=>!p.some(y=>String(y.id)===String(x.id)));
+  setLlamadasPend([...rest, ...nuevos]);
+  } finally { _syncLlamEnCurso=false; setPendientes(); }
   return env;
 }
 
@@ -3280,7 +3399,7 @@ async function _cargarDashboard(forzar, silencioso){
     return;
   }
   try{
-    const rol=(sessionStorage.getItem('gc_rol')||'').toLowerCase();
+    const rol=(localStorage.getItem('gc_rol')||'').toLowerCase();
     const pide=[
       fetch(`${CONFIG.GAS_URL}?action=registros&scope=todos&token=${encodeURIComponent(_token)}&t=${Date.now()}`).then(r=>r.json()).catch(()=>({ok:false})),
       fetch(`${CONFIG.GAS_URL}?action=llamadas&scope=todos&token=${encodeURIComponent(_token)}&t=${Date.now()}`).then(r=>r.json()).catch(()=>({ok:false})),
@@ -3956,7 +4075,7 @@ function refrescarPanelCo(){
   const f=document.getElementById('coFecha'); if(f&&!f.value) f.value=new Date().toISOString().split('T')[0];
 }
 async function cargarBaseCorreos(){
-  const rol=(sessionStorage.getItem('gc_rol')||'').toLowerCase();
+  const rol=(localStorage.getItem('gc_rol')||'').toLowerCase();
   if(rol==='telefonica') await cargarTelefonica(); else await cargarDesdeSheets();
   refrescarPanelCo();
 }
@@ -4052,7 +4171,7 @@ function resumenOdooCorreoForm(){
 
 /* ── Cola offline de correos ── */
 function getCorreosPend(){ try{return JSON.parse(localStorage.getItem('co_pending')||'[]');}catch(e){return[];} }
-function setCorreosPend(a){ try{localStorage.setItem('co_pending',JSON.stringify(a));}catch(e){} }
+function setCorreosPend(a){ try{localStorage.setItem('co_pending',JSON.stringify(a));}catch(e){} try{ setPendientes(); }catch(e){} }
 async function enviarCorreoReg(v){
   if(!navigator.onLine){ const p=getCorreosPend(); p.push(v); setCorreosPend(p); return false; }
   try{
@@ -4063,15 +4182,21 @@ async function enviarCorreoReg(v){
   }catch(e){}
   const p=getCorreosPend(); p.push(v); setCorreosPend(p); return false;
 }
+let _syncCoEnCurso=false;
 async function syncCorreos(){
-  if(!navigator.onLine || !_token) return 0;
+  if(!navigator.onLine || !_token || _syncCoEnCurso) return 0;
   const p=getCorreosPend(); if(!p.length) return 0;
+  _syncCoEnCurso=true;
   const rest=[]; let env=0;
-  for(const v of p){
-    try{ const j=await apiPost('guardar_correo',{data:v}); if(j.ok) env++; else rest.push(v); }
-    catch(e){ rest.push(v); }
-  }
-  setCorreosPend(rest);
+  try{
+    for(const v of p){
+      if(!esMio(v)){ rest.push(v); continue; }
+      try{ const j=await apiPost('guardar_correo',{data:v}); if(j.ok) env++; else rest.push(v); }
+      catch(e){ rest.push(v); }
+    }
+    const nuevos=getCorreosPend().filter(x=>!p.some(y=>String(y.id)===String(x.id)));
+    setCorreosPend([...rest, ...nuevos]);
+  } finally { _syncCoEnCurso=false; }
   return env;
 }
 </script>
@@ -4124,11 +4249,54 @@ window.addEventListener('offline', pintarAutoUpd);
 document.addEventListener('DOMContentLoaded', ()=>{
   Object.keys(AUTO).forEach(k=>{ const c=document.getElementById(AUTO[k].chk); if(c) c.checked=autoActivo(k); });
 });
+/* Deja la búsqueda del historial en blanco y los filtros en su valor inicial */
+function limpiarBusquedaHist(){
+  const q=document.getElementById('srch'); if(q) q.value='';
+  const u=document.getElementById('hfUsuario'); if(u) u.value='';
+  const t=document.getElementById('hfTipo'); if(t) t.value='';
+  const m=document.getElementById('hfMes');
+  if(m){ const h=new Date(), k=`${h.getFullYear()}-${String(h.getMonth()+1).padStart(2,'0')}`;
+         m.value=[...m.options].some(o=>o.value===k)?k:''; }
+  if(typeof renderHist==='function') renderHist('');
+}
 /* Tras registrar una gestión, dashboard e historial se refrescan al mirarlos */
 ['guardar','guardarLlamadaApp','guardarCorreoApp'].forEach(fn=>{
   const orig=window[fn]; if(typeof orig!=='function') return;
-  window[fn]=function(){ const r=orig.apply(this,arguments); _dashCargado=false; _dashUltima=0; _histUltima=0; return r; };
+  window[fn]=function(){
+    const r=orig.apply(this,arguments);
+    _dashCargado=false; _dashUltima=0; _histUltima=0;
+    // al registrar algo nuevo, el historial se muestra sin búsqueda ni filtros para que se vea
+    Promise.resolve(r).then(limpiarBusquedaHist);
+    return r;
+  };
 });
+</script>
+<script>
+/* ════════════════════════════════════════
+   SINCRONIZACIÓN AUTOMÁTICA DE PENDIENTES
+   · Al iniciar sesión (o abrir la app con sesión guardada) y haber señal.
+   · Al recuperar la conexión.
+   Visitas, llamadas y correos; cada uno solo con la sesión de quien lo creó.
+════════════════════════════════════════ */
+async function sincronizarTodoAuto(){
+  if(!navigator.onLine || !_token) return;
+  await visitasListas;
+  await syncPendientes();                         // visitas (muestra la barra de progreso)
+  const l = await syncLlamadas();
+  const c = typeof syncCorreos==='function' ? await syncCorreos() : 0;
+  if(l || c) showToast(`☁️ Enviados: ${l} llamada(s) · ${c} correo(s) pendientes`, 'ok');
+  setPendientes();
+}
+(function(){
+  const orig = window.mostrarApp;
+  window.mostrarApp = function(){
+    const r = orig.apply(this, arguments);
+    setPendientes();
+    setTimeout(sincronizarTodoAuto, 1500);
+    return r;
+  };
+})();
+window.addEventListener('online', ()=>setTimeout(sincronizarTodoAuto, 2000));
 </script>
 </body>
 </html>
