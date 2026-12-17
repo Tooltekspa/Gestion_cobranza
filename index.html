@@ -305,6 +305,10 @@ tr:hover td{background:var(--pale)}
 .cbar .cd{font-size:.64rem;color:var(--soft);white-space:nowrap}
 .cbar.cb-prom .cv{color:#b7860b}
 .cbar.cb-prom .cb{background:linear-gradient(180deg,#f1c40f,var(--gold))}
+.dash-auto{width:100%;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:.74rem;color:var(--soft)}
+.dash-auto-chk{display:flex;align-items:center;gap:6px;text-transform:none;letter-spacing:0;font-weight:500;font-size:.76rem;color:var(--soft);cursor:pointer}
+.dash-auto-chk input{width:auto;-webkit-appearance:checkbox;appearance:auto;margin:0}
+#dashUpd .vivo{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--green);margin-right:5px;animation:pulse 1.6s infinite}
 .dash-empty{text-align:center;padding:28px;color:var(--soft);font-size:.85rem;width:100%;align-self:center}
 
 @media(max-width:600px){
@@ -671,6 +675,10 @@ tr:hover td{background:var(--pale)}
     <h2>Registros de Visitas</h2>
     <div class="sb"><input type="text" id="srch" placeholder="🔍 Buscar..." oninput="filtrar()"></div>
   </div>
+  <div class="dash-auto" style="margin:-4px 0 12px">
+    <label class="dash-auto-chk"><input type="checkbox" id="histAutoChk" checked onchange="autoCambio('hist')"> Actualizar automáticamente (cada 2 min)</label>
+    <span id="histUpd"></span>
+  </div>
   <div id="lista"></div>
 </div>
 <!-- ══════════ DASHBOARD ══════════ -->
@@ -686,6 +694,10 @@ tr:hover td{background:var(--pale)}
     <div class="field"><label>Desde</label><input type="date" id="dashDesde" onchange="dashCustom()"></div>
     <div class="field"><label>Hasta</label><input type="date" id="dashHasta" onchange="dashCustom()"></div>
     <button class="btn-dash" onclick="cargarDashboard(true)">🔄 Actualizar</button>
+    <div class="dash-auto">
+      <label class="dash-auto-chk"><input type="checkbox" id="dashAutoChk" checked onchange="dashAutoCambio()"> Actualizar automáticamente (cada 2 min)</label>
+      <span id="dashUpd"></span>
+    </div>
   </div>
 
   <div class="kpi-grid">
@@ -2833,7 +2845,7 @@ function showTab(t){
   const tabMap = {nueva:0, historial:1, dashboard:2, llamadas:3, correos:4, admin:5};
   const tabs = document.querySelectorAll(".tab");
   if(tabs[tabMap[t]]) tabs[tabMap[t]].classList.add("active");
-  if(t==="historial"){ if(navigator.onLine) cargarHistorial(); else renderHist(); }
+  if(t==="historial"){ if(navigator.onLine) cargarHistorial(); else renderHist(srchVal()); }
   if(t==="dashboard"){ cargarDashboard(); }
   if(t==="nueva"||t==="llamadas"){ actualizarFV(); }
   if(t==="correos"){ refrescarPanelCo(); }
@@ -2847,8 +2859,26 @@ function showTab(t){
 
 /* ── Cargar historial desde Sheets (admin = todos · cobrador = los suyos) ──
    Fusiona los registros del servidor con los locales aún no sincronizados. */
-async function cargarHistorial(){
-  if(!navigator.onLine){ renderHist(); return; }
+let _histCargando=false, _histUltima=0;
+const srchVal=()=>{ const e=document.getElementById('srch'); return e?e.value:''; };
+/* Ids de los registros desplegados, para volver a abrirlos tras actualizar */
+function histAbiertos(){
+  const set=new Set();
+  document.querySelectorAll('#lista .vb.open').forEach(el=>{
+    const i=Number(el.id.replace('vb-h','')); const v=(window._histLista||[])[i];
+    if(v) set.add(String(v.id));
+  });
+  return set;
+}
+function histReabrir(set){
+  if(!set||!set.size) return;
+  (window._histLista||[]).forEach((v,i)=>{ if(set.has(String(v.id))){ const el=document.getElementById('vb-h'+i); if(el) el.classList.add('open'); } });
+}
+async function cargarHistorial(silencioso=false){
+  if(!navigator.onLine){ renderHist(srchVal()); return; }
+  if(_histCargando) return;
+  _histCargando=true;
+  const abiertos=histAbiertos();
   try{
     const [rR, rL, rCo] = await Promise.all([
       fetch(`${CONFIG.GAS_URL}?action=registros&token=${encodeURIComponent(_token)}&t=${Date.now()}`).then(r=>r.json()),
@@ -2868,11 +2898,12 @@ async function cargarHistorial(){
     // Copia local (con foto/firma) + datos del servidor (quién la registró, según el servidor)
     const locales = visitas.map(v=>{ const s=porId[String(v.id)]; return s ? {...s, ...v, _usuario: s._usuario || v._usuario, _remote:false} : v; });
     registrosRemotos = [...locales, ...serverOnly];
-    renderHist();
+    renderHist(srchVal()); histReabrir(abiertos);
+    _histUltima=Date.now(); if(typeof pintarAutoUpd==='function') pintarAutoUpd();
   }catch(err){
-    showToast('Error al cargar registros: '+err.message,'err');
-    renderHist();
-  }
+    if(!silencioso) showToast('Error al cargar registros: '+err.message,'err');
+    renderHist(srchVal()); histReabrir(abiertos);
+  }finally{ _histCargando=false; }
 }
 function cargarRegistrosAdmin(){ return cargarHistorial(); }
 
@@ -3226,18 +3257,26 @@ function dashCustom(){
   renderDashboard();
 }
 
-async function cargarDashboard(forzar=false){
-  // Rango por defecto: este mes
-  if(!document.getElementById('dashDesde').value && !document.getElementById('dashHasta').value){
+let _dashCargando=false, _dashUltima=0, _dashRangoIni=false;
+async function cargarDashboard(forzar=false, silencioso=false){
+  if(_dashCargando) return;      // evita consultas superpuestas
+  _dashCargando=true;
+  try{ await _cargarDashboard(forzar, silencioso); }
+  finally{ _dashCargando=false; }
+}
+async function _cargarDashboard(forzar, silencioso){
+  // Rango por defecto: este mes (solo la primera vez; "Todo" deja las fechas vacías a propósito)
+  if(!_dashRangoIni && !document.getElementById('dashDesde').value && !document.getElementById('dashHasta').value){
     const hoy=new Date();
     document.getElementById('dashDesde').value=`${hoy.getFullYear()}-${String(hoy.getMonth()+1).padStart(2,'0')}-01`;
     document.getElementById('dashHasta').value=`${hoy.getFullYear()}-${String(hoy.getMonth()+1).padStart(2,'0')}-${String(hoy.getDate()).padStart(2,'0')}`;
   }
+  _dashRangoIni=true;
   if(_dashCargado && !forzar){ renderDashboard(); return; }
   if(!navigator.onLine){
     _dashRegistros=[...visitas];
     renderDashboard();
-    showToast('📵 Sin conexión — mostrando solo registros locales','err');
+    if(!silencioso) showToast('📵 Sin conexión — mostrando solo registros locales','err');
     return;
   }
   try{
@@ -3279,11 +3318,12 @@ async function cargarDashboard(forzar=false){
     _dashDeudaCartera=deuda;
     _dashCarteraDet=deuda===null?null:det;
     _dashCargado=true;
+    _dashUltima=Date.now(); pintarDashUpd();
     renderDashboard();
   }catch(err){
     _dashRegistros=[...visitas];
     renderDashboard();
-    showToast('Error al cargar dashboard: '+err.message,'err');
+    if(!silencioso) showToast('Error al cargar dashboard: '+err.message,'err');
   }
 }
 
@@ -4034,6 +4074,61 @@ async function syncCorreos(){
   setCorreosPend(rest);
   return env;
 }
+</script>
+<script>
+/* ════════════════════════════════════════
+   ACTUALIZACIÓN AUTOMÁTICA — Dashboard e Historial
+   Cada 2 min, solo si esa pestaña está abierta, la app visible y hay
+   internet. Al volver a la app o recuperar conexión se actualiza.
+   Conserva filtros, búsqueda y registros desplegados. Sin avisos de error.
+════════════════════════════════════════ */
+const AUTO_MS = 2 * 60 * 1000;
+const AUTO = {
+  dash: { panel:'panel-dashboard', chk:'dashAutoChk', upd:'dashUpd', key:'dash_auto',
+          ultima:()=>_dashUltima, cargar:()=>cargarDashboard(true,true) },
+  hist: { panel:'panel-historial', chk:'histAutoChk', upd:'histUpd', key:'hist_auto',
+          ultima:()=>_histUltima, cargar:()=>cargarHistorial(true) }
+};
+function autoActivo(k){ try{ return localStorage.getItem(AUTO[k].key)!=='0'; }catch(e){ return true; } }
+function autoVisible(k){
+  const p=document.getElementById(AUTO[k].panel);
+  return !!(p && p.classList.contains('active') && document.visibilityState==='visible' && _token);
+}
+function autoCambio(k){
+  const on=document.getElementById(AUTO[k].chk).checked;
+  try{ localStorage.setItem(AUTO[k].key, on?'1':'0'); }catch(e){}
+  pintarAutoUpd(); if(on) autoTick();
+}
+function dashAutoCambio(){ autoCambio('dash'); }
+function pintarAutoUpd(){
+  Object.keys(AUTO).forEach(k=>{
+    const el=document.getElementById(AUTO[k].upd), t=AUTO[k].ultima(); if(!el) return;
+    if(!t){ el.innerHTML=''; return; }
+    const seg=Math.round((Date.now()-t)/1000), hace=seg<60?'recién':`hace ${Math.round(seg/60)} min`;
+    const vivo=autoActivo(k)&&navigator.onLine?'<span class="vivo"></span>':'';
+    el.innerHTML=`${vivo}Actualizado ${hace} (${new Date(t).toTimeString().slice(0,5)})${navigator.onLine?'':' · sin conexión'}`;
+  });
+}
+function pintarDashUpd(){ pintarAutoUpd(); }
+function autoTick(){
+  pintarAutoUpd();
+  if(!navigator.onLine) return;
+  Object.keys(AUTO).forEach(k=>{
+    if(autoActivo(k) && autoVisible(k) && Date.now()-AUTO[k].ultima() >= AUTO_MS-2000) AUTO[k].cargar();
+  });
+}
+setInterval(autoTick, 20000);          // revisa cada 20 s; consulta al servidor solo cuando toca
+document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='visible') autoTick(); });
+window.addEventListener('online',  ()=>setTimeout(autoTick, 1500));
+window.addEventListener('offline', pintarAutoUpd);
+document.addEventListener('DOMContentLoaded', ()=>{
+  Object.keys(AUTO).forEach(k=>{ const c=document.getElementById(AUTO[k].chk); if(c) c.checked=autoActivo(k); });
+});
+/* Tras registrar una gestión, dashboard e historial se refrescan al mirarlos */
+['guardar','guardarLlamadaApp','guardarCorreoApp'].forEach(fn=>{
+  const orig=window[fn]; if(typeof orig!=='function') return;
+  window[fn]=function(){ const r=orig.apply(this,arguments); _dashCargado=false; _dashUltima=0; _histUltima=0; return r; };
+});
 </script>
 </body>
 </html>
