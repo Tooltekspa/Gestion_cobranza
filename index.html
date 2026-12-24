@@ -3715,7 +3715,7 @@ function resumenOdooLlamadaForm(){
    Filtra la lista de clientes, el buscador y la tabla de facturas.
 ════════════════════════════════════════ */
 const FV_RANGOS = {
-  aldia:{aldia:true,        txt:'Al día'},        // ninguna factura vencida (sin deuda o todo por vencer)
+  aldia:{aldia:true,        txt:'Al día'},        // compras vigentes: facturas por vencer y ninguna vencida
   r1:{min:11, max:30,       txt:'11-30 días'},
   r2:{min:31, max:60,       txt:'31-60 días'},
   r3:{min:61, max:90,       txt:'61-90 días'},
@@ -3737,7 +3737,9 @@ function enRango(d, r){ const n=Number(d.dias)||0; return r.aldia ? n<=0 : (n>=r
 function docsEnRango(c, r){ return (c.documentos||[]).filter(d=>d.monto>0 && enRango(d,r)); }
 /* Al día = no tiene ninguna factura con días de vencido */
 function esAlDia(c){ return !(c.documentos||[]).some(d=>d.monto>0 && (Number(d.dias)||0)>0); }
-function cumpleRango(c, r){ return r.aldia ? esAlDia(c) : docsEnRango(c,r).length>0; }
+/* "Al día" = con compras vigentes (al menos 1 factura por vencer) y ninguna vencida.
+   Los clientes sin facturas no se incluyen. */
+function cumpleRango(c, r){ return r.aldia ? (esAlDia(c) && docsEnRango(c,r).length>0) : docsEnRango(c,r).length>0; }
 
 /* Cliente pasa el filtro si tiene al menos 1 factura en el rango (o, en "Al día", ninguna vencida) */
 function pasaFV(c, p){
@@ -3832,12 +3834,12 @@ function pintarListaFV(p){
   const items = fvBase(p).map(c=>{
     const ds = docsEnRango(c,r);
     return {c, n:ds.length, monto:ds.reduce((s,d)=>s+d.monto,0), max:Math.max(0,...ds.map(d=>Number(d.dias)||0))};
-  }).filter(x=>r.aldia ? esAlDia(x.c) : x.n)
+  }).filter(x=>cumpleRango(x.c, r))
     .sort((a,b)=>b.monto-a.monto || String(a.c.nombre||'').localeCompare(String(b.c.nombre||''),'es'));
   _fvLista[p] = items.map(x=>x.c);
   const tot = items.reduce((s,x)=>s+x.monto,0);
   if(!items.length){
-    list.innerHTML = `<div class="si-empty">${r.aldia?'No hay clientes al día':`Sin clientes con facturas de ${r.txt}`}</div>`;
+    list.innerHTML = `<div class="si-empty">${r.aldia?'No hay clientes al día con facturas por vencer':`Sin clientes con facturas de ${r.txt}`}</div>`;
   } else {
     _fvExport[p] = items;
     list.innerHTML = `<div class="fv-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px">
