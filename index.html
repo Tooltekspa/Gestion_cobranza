@@ -369,6 +369,13 @@ tr:hover td{background:var(--pale)}
 .sc-sug.parecido{background:#fef9e7;color:#8a6a08}
 .sc-d{display:none;border-top:1px solid var(--bg2);overflow-x:auto}
 .sc-d.open{display:block}
+.hist-seg{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.hist-seg-tabs{display:flex;gap:0;background:var(--bg2);border-radius:11px;padding:3px;flex-wrap:wrap}
+.hist-seg-tabs button{border:none;background:none;padding:8px 14px;border-radius:9px;font-family:"DM Sans",sans-serif;font-size:.8rem;font-weight:600;color:var(--soft);cursor:pointer;white-space:nowrap}
+.hist-seg-tabs button.on{background:#fff;color:var(--dk);box-shadow:0 1px 6px rgba(30,77,140,.15)}
+.hist-seg-tabs button .n{font-weight:500;opacity:.7;margin-left:3px}
+#histOrden{width:auto;padding:7px 10px;font-size:.78rem;border-radius:8px}
+@media(max-width:600px){.hist-seg-tabs{width:100%}.hist-seg-tabs button{flex:1;padding:8px 6px;font-size:.74rem}#histOrden{width:100%}}
 .hu-quien{display:inline-block;background:var(--pale);color:var(--dk);border-radius:100px;padding:1px 8px;font-size:.68rem;font-weight:700;margin-left:4px}
 
 /* ══ FILTRO POR DÍAS DE VENCIDO (mixto) ══ */
@@ -665,7 +672,7 @@ tr:hover td{background:var(--pale)}
     <div class="hf-row">
       <div class="field"><label>Mes</label><select id="hfMes" onchange="filtrar()"></select></div>
       <div class="field"><label>Realizado por</label><select id="hfUsuario" onchange="filtrar()"></select></div>
-      <div class="field"><label>Tipo</label>
+      <div class="field" style="display:none"><label>Tipo</label>
         <select id="hfTipo" onchange="filtrar()">
           <option value="">Todas las gestiones</option>
           <option value="visita">Solo visitas</option>
@@ -681,6 +688,13 @@ tr:hover td{background:var(--pale)}
       </table>
     </div>
   </div>
+  <div class="hist-seg">
+    <div class="hist-seg-tabs" id="histSeg"></div>
+    <select id="histOrden" onchange="cambiarOrdenHist(this.value)" title="Orden">
+      <option value="desc">Más recientes primero</option>
+      <option value="asc">Más antiguas primero</option>
+    </select>
+  </div>
   <div class="stats-grid" id="statsGrid"></div>
   <div class="exp-bar">
     <button class="btn-exp" onclick="exportarHistorialXLSX()" title="Descarga lo que se ve en el historial (con filtros y búsqueda)">📊 Exportar Excel</button>
@@ -688,7 +702,7 @@ tr:hover td{background:var(--pale)}
     <button class="btn-exp" onclick="testConexion()" style="background:#666;font-size:.75rem">🔧 Test conexión</button>
   </div>
   <div class="hh">
-    <h2>Registros de Visitas</h2>
+    <h2 id="histTitulo">Registros</h2>
     <div class="sb"><input type="text" id="srch" placeholder="🔍 Buscar..." oninput="filtrar()"></div>
   </div>
   <div class="dash-auto" style="margin:-4px 0 12px">
@@ -3069,7 +3083,9 @@ function renderHist(f=""){
   const usarRemoto = registrosRemotos.length > 0;
   const fuente0 = usarRemoto ? registrosRemotos : visitas;
   if(!_esAdmin){ const ha=document.getElementById('histAdmin'); if(ha) ha.style.display='none'; }
-  const fuente = _esAdmin ? filtrarHistAdmin(fuente0) : fuente0;
+  const baseHist = _esAdmin ? filtrarHistAdmin(fuente0) : fuente0;   // mes/usuario (admin); sin filtro de tipo
+  pintarSegHist(baseHist);
+  const fuente = ordenarHist(_histTipo ? baseHist.filter(v=>tipoRegistro(v)===_histTipo) : baseHist);
   const lista = f
     ? fuente.filter(v => (v.cliente||"").toLowerCase().includes(f.toLowerCase())
         || (v.rut||"").replace(/[.\-]/g,"").includes(f.replace(/[.\-]/g,""))
@@ -4330,6 +4346,7 @@ function limpiarBusquedaHist(){
   const q=document.getElementById('srch'); if(q) q.value='';
   const u=document.getElementById('hfUsuario'); if(u) u.value='';
   const t=document.getElementById('hfTipo'); if(t) t.value='';
+  _histTipo='';
   const m=document.getElementById('hfMes');
   if(m){ const h=new Date(), k=`${h.getFullYear()}-${String(h.getMonth()+1).padStart(2,'0')}`;
          m.value=[...m.options].some(o=>o.value===k)?k:''; }
@@ -4440,6 +4457,41 @@ function exportarSinCliente(){
   ])));
   XLSXW.descargar(XLSXW.libro('Sin cliente', cols, filas), `facturas_sin_cliente_${new Date().toISOString().slice(0,10)}.xlsx`);
   showToast(`📊 ${filas.length} factura(s) exportadas`,'ok');
+}
+</script>
+<script>
+/* ════════════════════════════════════════
+   HISTORIAL: pestañas por tipo y orden por fecha
+════════════════════════════════════════ */
+let _histTipo='';   // '' = todas · 'visita' · 'llamada' · 'correo'
+let _histOrden=(()=>{ try{ return localStorage.getItem('hist_orden')||'desc'; }catch(e){ return 'desc'; } })();
+
+function pintarSegHist(base){
+  const cont=document.getElementById('histSeg'); if(!cont) return;
+  const n={visita:0,llamada:0,correo:0};
+  base.forEach(v=>{ n[tipoRegistro(v)]++; });
+  const b=(t,txt,c)=>`<button class="${_histTipo===t?'on':''}" onclick="setHistTipo('${t}')">${txt}<span class="n">(${c})</span></button>`;
+  cont.innerHTML = b('','Todas',base.length) + b('visita','📍 Visitas',n.visita) + b('llamada','📞 Llamadas',n.llamada) + b('correo','✉️ Correos',n.correo);
+  const sel=document.getElementById('histOrden'); if(sel && sel.value!==_histOrden) sel.value=_histOrden;
+  const h=document.getElementById('histTitulo');
+  if(h) h.textContent=({'':'Registros',visita:'Registros de Visitas',llamada:'Registros de Llamadas',correo:'Registros de Correos'})[_histTipo];
+}
+function setHistTipo(t){ _histTipo=t; renderHist((document.getElementById('srch')||{}).value||''); }
+function cambiarOrdenHist(o){
+  _histOrden=o==='asc'?'asc':'desc';
+  try{ localStorage.setItem('hist_orden',_histOrden); }catch(e){}
+  renderHist((document.getElementById('srch')||{}).value||'');
+}
+/* Clave de orden: fecha (aaaa-mm-dd) + hora (HH:mm) + momento de registro */
+function claveOrdenHist(v){
+  const f=fechaKey(v)||'0000-00-00';
+  const h=String(fmtHora(v.hora)||''); const hh=/^\d{2}:\d{2}$/.test(h)?h:'00:00';
+  const ts=v.timestamp?String(v.timestamp):String(v.id||'').padStart(15,'0');
+  return `${f} ${hh} ${ts}`;
+}
+function ordenarHist(arr){
+  const a=arr.slice().sort((x,y)=>claveOrdenHist(y).localeCompare(claveOrdenHist(x)));
+  return _histOrden==='asc' ? a.reverse() : a;
 }
 </script>
 </body>
