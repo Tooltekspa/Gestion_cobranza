@@ -377,6 +377,8 @@ tr:hover td{background:var(--pale)}
 .fv-lbl{font-size:.72rem;font-weight:700;color:var(--soft);text-transform:uppercase;letter-spacing:.8px;margin-bottom:6px}
 .fv-chips{display:flex;gap:6px;flex-wrap:wrap}
 .fv-chips .preset .n{opacity:.7;font-weight:500;margin-left:3px}
+.fv-cuadra{width:100%;font-size:.72rem;color:var(--soft);margin-top:4px;line-height:1.5}
+.fv-cuadra b{color:var(--dk)}
 .fv-chips .preset.fv-aldia{border-color:#a9dcbc;color:var(--green)}
 .fv-chips .preset.fv-aldia.on{background:var(--green);border-color:var(--green);color:#fff}
 .fv-list{margin-top:10px;border:1.5px solid var(--bdr);border-radius:10px;max-height:340px;overflow-y:auto;display:none}
@@ -3749,11 +3751,12 @@ function resumenOdooLlamadaForm(){
 <script>
 /* ════════════════════════════════════════
    FILTRO POR DÍAS DE VENCIDO — roles MIXTO y ADMINISTRADOR
-   Al día (sin facturas vencidas) · 11-30 · 31-60 · 61-90 · 91-180 · más de 180 días
+   Al día (sin facturas vencidas) · 1-10 · 11-30 · 31-60 · 61-90 · 91-180 · más de 180 días
    Filtra la lista de clientes, el buscador y la tabla de facturas.
 ════════════════════════════════════════ */
 const FV_RANGOS = {
   aldia:{aldia:true,        txt:'Al día'},        // compras vigentes: facturas por vencer y ninguna vencida
+  r0:{min:1,  max:10,       txt:'1-10 días'},
   r1:{min:11, max:30,       txt:'11-30 días'},
   r2:{min:31, max:60,       txt:'31-60 días'},
   r3:{min:61, max:90,       txt:'61-90 días'},
@@ -3771,10 +3774,12 @@ const FV_IDS = {
 function fvHabilitado(){ return _esMixto || _esAdmin; }
 
 function fvBase(p){ return p==='tel' ? baseTel() : DB; }
-function enRango(d, r){ const n=Number(d.dias)||0; return r.aldia ? n<=0 : (n>=r.min && n<=r.max); }
+/* Días enteros (si la hoja trae decimales, 30,4 cuenta como 30 y no queda entre dos tramos) */
+function diasVenc(d){ return Math.floor(Number(d.dias)||0); }
+function enRango(d, r){ const n=diasVenc(d); return r.aldia ? n<=0 : (n>=r.min && n<=r.max); }
 function docsEnRango(c, r){ return (c.documentos||[]).filter(d=>d.monto>0 && enRango(d,r)); }
 /* Al día = no tiene ninguna factura con días de vencido */
-function esAlDia(c){ return !(c.documentos||[]).some(d=>d.monto>0 && (Number(d.dias)||0)>0); }
+function esAlDia(c){ return !(c.documentos||[]).some(d=>d.monto>0 && diasVenc(d)>0); }
 /* "Al día" = con compras vigentes (al menos 1 factura por vencer) y ninguna vencida.
    Los clientes sin facturas no se incluyen. */
 function cumpleRango(c, r){ return r.aldia ? (esAlDia(c) && docsEnRango(c,r).length>0) : docsEnRango(c,r).length>0; }
@@ -3827,7 +3832,26 @@ function pintarChipsFV(p){
   const cnt = k => base.filter(c=>cumpleRango(c,FV_RANGOS[k])).length;
   const chip = (k,txt,n) => `<button class="preset ${k==='aldia'?'fv-aldia':''} ${FV[p]===k||(!k&&!FV[p])?'on':''}" onclick="selFV('${p}',${k?`'${k}'`:'null'})">${k==='aldia'?'✅ ':''}${txt}${n!==undefined?`<span class="n">(${n})</span>`:''}</button>`;
   document.getElementById(FV_IDS[p].chips).innerHTML =
-    chip(null,'Todos') + Object.keys(FV_RANGOS).map(k=>chip(k,FV_RANGOS[k].txt,cnt(k))).join('');
+    chip(null,'Todos') + Object.keys(FV_RANGOS).map(k=>chip(k,FV_RANGOS[k].txt,cnt(k))).join('') + cuadraturaFV(base);
+}
+
+/* Cuadratura: cada cliente con facturas se cuenta UNA vez, según su factura más atrasada.
+   (En los botones un cliente aparece en cada tramo donde tenga facturas, por eso su suma no cuadra.) */
+function cuadraturaFV(base){
+  const con = base.filter(c=>(c.documentos||[]).some(d=>d.monto>0));
+  if(!con.length) return '';
+  const tramos = Object.keys(FV_RANGOS).filter(k=>!FV_RANGOS[k].aldia), cuenta={};
+  let alDia=0, otros=0;
+  con.forEach(c=>{
+    const max = Math.max(...(c.documentos||[]).filter(d=>d.monto>0).map(diasVenc));
+    if(max<=0){ alDia++; return; }
+    const k = tramos.find(t=>max>=FV_RANGOS[t].min && max<=FV_RANGOS[t].max);
+    if(k) cuenta[k]=(cuenta[k]||0)+1; else otros++;
+  });
+  const venc = con.length - alDia;
+  const det = tramos.filter(k=>cuenta[k]).map(k=>`${FV_RANGOS[k].txt}: ${cuenta[k]}`).join(' · ');
+  return `<div class="fv-cuadra"><b>${con.length}</b> clientes con facturas = <b>${alDia}</b> al día + <b>${venc}</b> con vencidas
+    <span>(según su factura más atrasada${det?': '+det:''}${otros?` · sin tramo: ${otros}`:''})</span></div>`;
 }
 
 function selFV(p, k){
@@ -3855,7 +3879,7 @@ function exportarFV(p){
     {h:r.aldia?'Total por vencer del cliente':'Total cliente en el tramo',t:'n',w:16}];
   const filas=[];
   items.forEach(x=>{
-    const ds=docsEnRango(x.c,r).sort((a,b)=>(Number(b.dias)||0)-(Number(a.dias)||0));
+    const ds=docsEnRango(x.c,r).sort((a,b)=>diasVenc(b)-diasVenc(a));
     const base=[r.txt, x.c.nombre, x.c.rut, x.c.ciudad||'', x.c.vendedor||'', x.c.telefono||'', x.c.movil||''];
     if(!ds.length){ filas.push([...base, '', '', r.aldia?'Sin deuda':'', '', x.monto]); return; }
     ds.forEach(d=>filas.push([...base,
@@ -3871,7 +3895,7 @@ function pintarListaFV(p){
   const clp = n => '$'+Math.round(n||0).toLocaleString('es-CL');
   const items = fvBase(p).map(c=>{
     const ds = docsEnRango(c,r);
-    return {c, n:ds.length, monto:ds.reduce((s,d)=>s+d.monto,0), max:Math.max(0,...ds.map(d=>Number(d.dias)||0))};
+    return {c, n:ds.length, monto:ds.reduce((s,d)=>s+d.monto,0), max:Math.max(0,...ds.map(diasVenc))};
   }).filter(x=>cumpleRango(x.c, r))
     .sort((a,b)=>b.monto-a.monto || String(a.c.nombre||'').localeCompare(String(b.c.nombre||''),'es'));
   _fvLista[p] = items.map(x=>x.c);
