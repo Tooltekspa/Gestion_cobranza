@@ -358,6 +358,17 @@ tr:hover td{background:var(--pale)}
 .hu-table tr.hu-row{cursor:pointer}.hu-table tr.hu-row:hover td{background:var(--pale)}
 .hu-table tr.hu-sel td{background:#e8f1fb;font-weight:700}
 .hu-table .tr-total td{background:var(--pale);font-weight:700;border-top:2px solid var(--md);color:var(--dk)}
+.sc-g{border:1.5px solid var(--bdr);border-radius:10px;overflow:hidden}
+.sc-h{padding:10px 12px;display:flex;justify-content:space-between;gap:10px;align-items:flex-start;cursor:pointer;background:#fff}
+.sc-h:hover{background:var(--pale)}
+.sc-n{font-weight:700;font-size:.88rem;word-break:break-word}
+.sc-m{font-size:.72rem;color:var(--soft);margin-top:2px}
+.sc-t{font-weight:700;color:var(--red);white-space:nowrap;font-size:.88rem}
+.sc-sug{font-size:.74rem;margin-top:5px;padding:4px 8px;border-radius:7px;display:inline-block}
+.sc-sug.escritura{background:#eafaf1;color:#1e7b45}
+.sc-sug.parecido{background:#fef9e7;color:#8a6a08}
+.sc-d{display:none;border-top:1px solid var(--bg2);overflow-x:auto}
+.sc-d.open{display:block}
 .hu-quien{display:inline-block;background:var(--pale);color:var(--dk);border-radius:100px;padding:1px 8px;font-size:.68rem;font-weight:700;margin-left:4px}
 
 /* ══ FILTRO POR DÍAS DE VENCIDO (mixto) ══ */
@@ -436,6 +447,7 @@ tr:hover td{background:var(--pale)}
   <div class="tab" id="tabDashboard" onclick="showTab('dashboard')">📊 Dashboard</div>
   <div class="tab" id="tabLlamadas" onclick="showTab('llamadas')" style="display:none">📞 Llamadas</div>
   <div class="tab" id="tabCorreos" onclick="showTab('correos')" style="display:none">✉️ Correos</div>
+  <div class="tab" id="tabSinCliente" onclick="showTab('sincliente')" style="display:none">🧩 Sin cliente</div>
   <div class="tab" id="tabAdmin" onclick="showTab('admin')" style="display:none">🔧 Admin</div>
 </div>
 
@@ -992,6 +1004,29 @@ tr:hover td{background:var(--pale)}
   <button class="btn-save" onclick="guardarCorreoApp()">✉️ Registrar Correo</button>
   <button class="btn-odoo" onclick="resumenOdooCorreoForm()">📋 Copiar resumen para Odoo</button>
   <button class="btn-exp" onclick="syncManual()" style="background:var(--dk);width:100%;justify-content:center;margin-top:8px;padding:11px">☁️ Sincronizar mis registros</button>
+</div>
+
+<!-- ══════════ FACTURAS SIN CLIENTE ASOCIADO (admin) ══════════ -->
+<div class="panel" id="panel-sincliente">
+  <div class="banner">
+    <span style="font-size:2rem">🧩</span>
+    <div class="banner-txt">
+      <strong>Facturas sin cliente asociado</strong>
+      <span>Filas de la hoja Deuda cuyo nombre no coincide con ningún cliente de la hoja Clientes. No aparecen en el buscador ni en las fichas.</span>
+    </div>
+    <button class="btn-load" id="btnSC" onclick="cargarSinCliente(true)">🔄 Revisar ahora</button>
+  </div>
+  <div class="stats-grid" id="scStats"></div>
+  <div class="card">
+    <div class="ctitle" style="justify-content:space-between">
+      <span>📋 Por nombre en la hoja Deuda</span>
+      <button class="btn-sm" onclick="exportarSinCliente()">📊 Excel</button>
+    </div>
+    <div class="cbody" style="gap:8px">
+      <div class="odoo-help" id="scAyuda">Para corregir: en la hoja <b>Deuda</b> escribe el nombre <b>igual</b> que en la hoja <b>Clientes</b> (o agrega el cliente a Clientes). Al cargar la base de nuevo, esas facturas ya aparecerán en el cliente.</div>
+      <div id="scLista"><div class="si-empty">Presiona "Revisar ahora"</div></div>
+    </div>
+  </div>
 </div>
 
 </main>
@@ -1711,7 +1746,7 @@ function showTab(t){
   document.querySelectorAll(".tab").forEach(x=>x.classList.remove("active"));
   document.getElementById("panel-"+t).classList.add("active");
   // Activar tab correcto según nombre
-  const tabMap = {nueva:0, historial:1, dashboard:2, llamadas:3, correos:4, admin:5};
+  const tabMap = {nueva:0, historial:1, dashboard:2, llamadas:3, correos:4, sincliente:5, admin:6};
   const tabs = document.querySelectorAll(".tab");
   if(tabs[tabMap[t]]) tabs[tabMap[t]].classList.add("active");
   if(t==="historial") renderHist();
@@ -2874,6 +2909,8 @@ function mostrarApp(nombre, rol) {
   if (tabLlam) tabLlam.style.display = puedeTel ? 'block' : 'none';
   const tabCo = document.getElementById('tabCorreos');
   if (tabCo) tabCo.style.display = 'block';          // todos los perfiles registran correos
+  const tabSC = document.getElementById('tabSinCliente');
+  if (tabSC) tabSC.style.display = _esAdmin ? 'block' : 'none';
   // Mixto: si no hay base en memoria, recuperar la caché offline de la base presencial
   if (_esMixto && !DB.length) { try { cargarDesdeCache(); } catch(e){} }
   refrescarPanelTel();
@@ -2955,13 +2992,14 @@ function showTab(t){
   document.querySelectorAll(".panel").forEach(p=>p.classList.remove("active"));
   document.querySelectorAll(".tab").forEach(x=>x.classList.remove("active"));
   document.getElementById("panel-"+t).classList.add("active");
-  const tabMap = {nueva:0, historial:1, dashboard:2, llamadas:3, correos:4, admin:5};
+  const tabMap = {nueva:0, historial:1, dashboard:2, llamadas:3, correos:4, sincliente:5, admin:6};
   const tabs = document.querySelectorAll(".tab");
   if(tabs[tabMap[t]]) tabs[tabMap[t]].classList.add("active");
   if(t==="historial"){ if(navigator.onLine) cargarHistorial(); else renderHist(srchVal()); }
   if(t==="dashboard"){ cargarDashboard(); }
   if(t==="nueva"||t==="llamadas"){ actualizarFV(); }
   if(t==="correos"){ refrescarPanelCo(); }
+  if(t==="sincliente"){ cargarSinCliente(); }
   if(t==="admin"){ cargarUsuarios(); cargarSesiones(); }
   if(t==="llamadas"){
     refrescarPanelTel();
@@ -3494,7 +3532,7 @@ function renderDashboard(){
     const d=_dashCarteraDet||{}, det=document.getElementById('kpiPctDet');
     let html=`Cartera neta <b>${fmt(_dashDeudaCartera)}</b> + recaudado <b>${fmt(totRec)}</b>`;
     if(d.notas_credito) html+=`<br>Facturas ${fmt(d.facturas)} · Notas de crédito −${fmt(Math.abs(d.notas_credito))}`;
-    if(d.sin_cliente) html+=`<br><span title="Filas de la hoja de deuda cuyo nombre no coincide con la hoja Clientes">Sin cliente asociado: ${fmt(d.sin_cliente)} (${d.filas_sin_cliente} fila${d.filas_sin_cliente===1?'':'s'})</span>`;
+    if(d.sin_cliente) html+=`<br><span title="Filas de la hoja de deuda cuyo nombre no coincide con la hoja Clientes" ${_esAdmin?`style="cursor:pointer;text-decoration:underline" onclick="showTab('sincliente')"`:''}>Sin cliente asociado: ${fmt(d.sin_cliente)} (${d.filas_sin_cliente} fila${d.filas_sin_cliente===1?'':'s'})${_esAdmin?' → ver':''}</span>`;
     det.innerHTML=html;
   }else{
     pctEl.textContent='—';
@@ -4311,6 +4349,74 @@ async function sincronizarTodoAuto(){
   };
 })();
 window.addEventListener('online', ()=>setTimeout(sincronizarTodoAuto, 2000));
+</script>
+<script>
+/* ════════════════════════════════════════
+   FACTURAS SIN CLIENTE ASOCIADO (solo administrador)
+════════════════════════════════════════ */
+let _scDatos=null, _scCargando=false;
+async function cargarSinCliente(forzar=false){
+  if(!_esAdmin) return;
+  if(_scDatos && !forzar){ pintarSinCliente(); return; }
+  if(!navigator.onLine){ showToast('📵 Se necesita conexión para revisar la hoja Deuda','err'); return; }
+  if(_scCargando) return;
+  _scCargando=true;
+  const btn=document.getElementById('btnSC'); btn.textContent='⏳ Revisando...'; btn.disabled=true;
+  try{
+    const j=await fetch(`${CONFIG.GAS_URL}?action=deuda_sin_cliente&token=${encodeURIComponent(_token)}&t=${Date.now()}`).then(r=>r.json());
+    if(!j.ok) throw new Error(j.error||'Error');
+    _scDatos=j.data; pintarSinCliente();
+  }catch(e){ showToast('Error al revisar: '+e.message,'err'); }
+  finally{ _scCargando=false; btn.textContent='🔄 Revisar ahora'; btn.disabled=false; }
+}
+function pintarSinCliente(){
+  const d=_scDatos; if(!d) return;
+  const clp=n=>(n<0?'−':'')+'$'+Math.abs(Math.round(n||0)).toLocaleString('es-CL');
+  const conSug=d.grupos.filter(g=>g.sugerencia).length;
+  document.getElementById('scStats').innerHTML=`
+    <div class="stat" style="border-top-color:var(--red)"><div class="num" style="color:var(--red)">${d.totalFacturas}</div><div class="lbl">Facturas sin cliente</div></div>
+    <div class="stat" style="border-top-color:var(--red)"><div class="num" style="font-size:1.25rem;color:var(--red)">${clp(d.totalMonto)}</div><div class="lbl">Monto total</div></div>
+    <div class="stat" style="border-top-color:var(--green)"><div class="num">${d.nombres}</div><div class="lbl">Nombres · ${conSug} con sugerencia</div></div>`;
+  const cont=document.getElementById('scLista');
+  if(!d.grupos.length){
+    cont.innerHTML='<div class="si-empty">✅ Todas las facturas de la hoja Deuda tienen su cliente en la hoja Clientes.</div>';
+    document.getElementById('scAyuda').style.display='none';
+    return;
+  }
+  document.getElementById('scAyuda').style.display='';
+  cont.innerHTML=d.grupos.map((g,i)=>{
+    const s=g.sugerencia;
+    const sug = s ? `<div class="sc-sug ${s.tipo}">💡 ${s.tipo==='escritura'?'Es el mismo cliente escrito distinto':'¿Será'}: <b>${esc(s.nombre)}</b>${s.rut?' · '+esc(s.rut):''}${s.tipo==='parecido'?'?':''}</div>` : '';
+    const filas=g.facturas.map(f=>f.fila);
+    const rangoFilas = filas.length<=6 ? filas.join(', ') : `${filas.slice(0,5).join(', ')}… (+${filas.length-5})`;
+    return `<div class="sc-g">
+      <div class="sc-h" onclick="document.getElementById('scd-${i}').classList.toggle('open')">
+        <div><div class="sc-n">"${esc(g.nombre)}"</div>
+          <div class="sc-m">${g.facturas.length} factura${g.facturas.length>1?'s':''} · fila${filas.length>1?'s':''} ${rangoFilas} de la hoja ${esc(d.hojaDeuda)}</div>
+          ${sug}</div>
+        <div class="sc-t">${clp(g.total)}</div>
+      </div>
+      <div class="sc-d" id="scd-${i}"><table>
+        <thead><tr><th>Fila</th><th>Documento</th><th>Vencimiento</th><th class="td-r">Días</th><th class="td-r">Monto</th></tr></thead>
+        <tbody>${g.facturas.map(f=>`<tr><td><b>${f.fila}</b></td><td>${esc(f.documento)}</td><td>${esc(f.vencimiento)}</td><td class="td-r">${f.dias}</td><td class="td-r">${clp(f.monto)}</td></tr>`).join('')}</tbody>
+      </table></div>
+    </div>`;
+  }).join('');
+}
+function exportarSinCliente(){
+  const d=_scDatos;
+  if(!d||!d.grupos.length){ showToast('No hay facturas sin cliente para exportar','err'); return; }
+  const cols=[{h:'Fila hoja Deuda',t:'n',w:10},{h:'Nombre en hoja Deuda',w:34},{h:'Documento',w:20},{h:'Vencimiento',t:'d',w:12},
+    {h:'Días',t:'n',w:8},{h:'Monto',t:'n',w:14},{h:'Cliente sugerido',w:34},{h:'RUT sugerido',w:14},{h:'Tipo de coincidencia',w:22}];
+  const filas=[];
+  d.grupos.forEach(g=>g.facturas.forEach(f=>filas.push([
+    f.fila, g.nombre, f.documento, f.vencimiento, f.dias, f.monto,
+    g.sugerencia?g.sugerencia.nombre:'', g.sugerencia?g.sugerencia.rut:'',
+    g.sugerencia?(g.sugerencia.tipo==='escritura'?'Mismo nombre escrito distinto':'Nombre parecido (revisar)'):'Sin sugerencia'
+  ])));
+  XLSXW.descargar(XLSXW.libro('Sin cliente', cols, filas), `facturas_sin_cliente_${new Date().toISOString().slice(0,10)}.xlsx`);
+  showToast(`📊 ${filas.length} factura(s) exportadas`,'ok');
+}
 </script>
 </body>
 </html>
